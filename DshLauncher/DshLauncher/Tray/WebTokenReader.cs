@@ -133,9 +133,18 @@ namespace DshLauncher.Tray
                 return new FileInfo[0];
             }
 
+            // Order by NAME, not by last-write time.
+            //
+            // The daemon names these files web_<yyyy-MM-dd-HH-mm_ss>.log, so the
+            // name *is* the startup timestamp. LastWriteTime is not a safe stand-in:
+            // it only moves when buffered output is flushed (usually at process
+            // exit), so a log that just announced readiness can still carry an
+            // older mtime than an unrelated file touched later. Measured on a real
+            // log directory, mtime order and name order disagreed - the two files
+            // from the same restart pair came out swapped.
             files.Sort(delegate(FileInfo a, FileInfo b)
             {
-                return b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc);
+                return string.CompareOrdinal(b.Name, a.Name);
             });
 
             if (files.Count > MaxLogsToScan)

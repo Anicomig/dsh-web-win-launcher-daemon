@@ -137,8 +137,6 @@ namespace DshLauncher.Tray
                 y = work.Top;
             }
 
-            EnsureAnchorWindow();
-
             // Give the menu the anchor as its Win32 owner BEFORE it is ever shown, and
             // then show it with ABSOLUTE coordinates.
             //
@@ -158,7 +156,20 @@ namespace DshLauncher.Tray
             //     drift. Show(x, y) takes absolute screen coordinates and lands
             //     exactly, so the anchor never has to move at all.
             IntPtr menuHandle = _menu.Handle;
-            IntPtr anchorHandle = _anchorWindow.Handle;
+
+            // The anchor may have been killed from outside (it used to be reachable
+            // from Alt+Tab). EnsureAnchorWindow rebuilds it when that happened and
+            // returns Zero only if it truly cannot be built - it has already logged
+            // the reason in that case.
+            IntPtr anchorHandle = EnsureAnchorWindow();
+            if (anchorHandle == IntPtr.Zero)
+            {
+                // Without an owner the menu would be an unowned top-level window:
+                // it would get a taskbar button and would not dismiss on click
+                // elsewhere. Showing it anyway is worse than not showing it.
+                return;
+            }
+
             IntPtr ownerBefore = GetWindow(menuHandle, GwOwner);
 
             // WS_EX_TOOLWINDOW is what actually keeps the taskbar button away.
@@ -187,7 +198,11 @@ namespace DshLauncher.Tray
             _lastDiag = "anchor=0x" + anchorHandle.ToInt64().ToString("X")
                 + " ownerBefore=" + Fmt(ownerBefore)
                 + " ownerAfterShow=" + Fmt(ownerAfterShow)
-                + " toolWindow=" + IsToolWindow(menuHandle);
+                + " toolWindow=" + IsToolWindow(menuHandle)
+                // The anchor's own flag matters just as much: without it the anchor
+                // shows up in Alt+Tab and can be closed from there, which used to
+                // break the menu for the rest of the process lifetime.
+                + " anchorToolWindow=" + IsToolWindow(anchorHandle);
 
             // Must come AFTER Show: this is what gives the menu foreground activation,
             // without which clicking elsewhere does not dismiss it.
@@ -234,6 +249,9 @@ namespace DshLauncher.Tray
 
         [DllImport("user32.dll")]
         private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindow(IntPtr hWnd);
 
         [DllImport("user32.dll", EntryPoint = "GetWindowLongPtr")]
         private static extern IntPtr GetWindowLongPtr64(IntPtr hWnd, int nIndex);
@@ -283,24 +301,90 @@ namespace DshLauncher.Tray
         /// A 1x1 borderless window parked off-screen. It exists only so the menu has a
         /// real owner: an owned popup gets no taskbar button and behaves like a menu,
         /// whereas an unowned drop-down is a plain top-level window.
+        ///
+        /// Two things about it are load-bearing, and both were learned the hard way:
+        ///
+        /// 1. WS_EX_TOOLWINDOW must be set explicitly.
+        ///    Form.ShowInTaskbar = false only clears WS_EX_APPWINDOW; on .NET
+        ///    Framework 4.x it does NOT add WS_EX_TOOLWINDOW (measured: exstyle
+        ///    stays 0x10000). A visible top-level window without WS_EX_TOOLWINDOW is
+        ///    exactly what the shell awards an Alt+Tab entry to, so the anchor used
+        ///    to show up in Alt+Tab as an unnamed blank card. The user could close
+        ///    it there, which disposed the Form and left the tray permanently
+        ///    broken. With WS_EX_TOOLWINDOW the anchor never enters Alt+Tab, so it
+        ///    cannot be closed by accident.
+        ///
+        /// 2. Liveness must be re-checked, not just null-checked.
+        ///    The field surviving a Close() is not proof the window is alive: a
+        ///    closed Form is disposed, and reading .Handle on a disposed Form
+        ///    throws. That exception used to escape ShowAtCursor and abort the
+        ///    whole menu. So the anchor is validated here and rebuilt when dead.
+        ///
+        /// Returns the live anchor handle, or IntPtr.Zero if one cannot be made.
         /// </summary>
-        private void EnsureAnchorWindow()
+        private IntPtr EnsureAnchorWindow()
         {
-            if (_anchorWindow != null)
+            if (_anchorWindow != null && IsAnchorAlive())
             {
-                return;
+                return _anchorWindow.Handle;
             }
 
-            _anchorWindow = new Form();
-            _anchorWindow.FormBorderStyle = FormBorderStyle.None;
-            _anchorWindow.ShowInTaskbar = false;
-            _anchorWindow.StartPosition = FormStartPosition.Manual;
-            _anchorWindow.MinimizeBox = false;
-            _anchorWindow.MaximizeBox = false;
-            _anchorWindow.ShowIcon = false;
-            _anchorWindow.Size = new Size(1, 1);
-            _anchorWindow.Location = new Point(-32000, -32000);
-            _anchorWindow.Show();
+            // The old anchor is unusable: dispose it if it still is an object, and
+            // drop the reference so the code below builds a fresh one.
+            if (_anchorWindow != null)
+            {
+                try { _anchorWindow.Dispose(); } catch { }
+                _anchorWindow = null;
+            }
+
+            try
+            {
+                _anchorWindow = new Form();
+                _anchorWindow.FormBorderStyle = FormBorderStyle.None;
+                _anchorWindow.ShowInTaskbar = false;
+                _anchorWindow.StartPosition = FormStartPosition.Manual;
+                _anchorWindow.MinimizeBox = false;
+                _anchorWindow.MaximizeBox = false;
+                _anchorWindow.ShowIcon = false;
+                _anchorWindow.Size = new Size(1, 1);
+                _anchorWindow.Location = new Point(-32000, -32000);
+                _anchorWindow.Show();
+
+                // Keep it out of Alt+Tab and off the taskbar. Must happen after the
+                // handle exists; the live style survives Show().
+                SetToolWindow(_anchorWindow.Handle, true);
+
+                return _anchorWindow.Handle;
+            }
+            catch (Exception ex)
+            {
+                // Never let anchor trouble take the whole menu down with it.
+                _anchorWindow = null;
+                LogAnchorFailure(ex);
+                return IntPtr.Zero;
+            }
+        }
+
+        /// <summary>
+        /// True when the anchor is a live, usable window. A disposed Form throws
+        /// on .Handle, so every access here is guarded.
+        /// </summary>
+        private bool IsAnchorAlive()
+        {
+            try
+            {
+                if (_anchorWindow.IsDisposed)
+                {
+                    return false;
+                }
+
+                IntPtr h = _anchorWindow.Handle;
+                return h != IntPtr.Zero && IsWindow(h);
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         // ---- placement diagnostics ---------------------------------------
@@ -346,6 +430,32 @@ namespace DshLauncher.Tray
                     + "  right=" + (actualX + size.Width)
                     + "  bottom=" + (actualY + size.Height)
                     + "  " + _lastDiag
+                    + Environment.NewLine;
+
+                System.IO.File.AppendAllText(path, line);
+            }
+            catch
+            {
+                // Diagnostics must never break the menu.
+            }
+        }
+
+        /// <summary>
+        /// Records an anchor-window problem next to the placement log. The tray is a
+        /// windowless app, so this file is the only place where "the menu silently
+        /// did nothing" can be explained after the fact.
+        /// </summary>
+        private void LogAnchorFailure(Exception ex)
+        {
+            try
+            {
+                string dir = System.IO.Path.GetDirectoryName(
+                    System.Reflection.Assembly.GetExecutingAssembly().Location);
+                string path = System.IO.Path.Combine(dir ?? ".", PlacementLogName);
+
+                string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss")
+                    + "  ANCHOR-FAILURE  "
+                    + (ex == null ? "(no handle)" : ex.GetType().Name + ": " + ex.Message)
                     + Environment.NewLine;
 
                 System.IO.File.AppendAllText(path, line);

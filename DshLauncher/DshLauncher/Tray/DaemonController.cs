@@ -77,13 +77,36 @@ namespace DshLauncher.Tray
             try
             {
                 TrayConfig cfg = _configProvider();
+                return OpenWebUrl(cfg, cfg.WebUrl, null);
+            }
+            catch (Exception ex)
+            {
+                return "打开网页失败: " + ex.Message;
+            }
+        }
 
+        /// <summary>
+        /// Opens the web UI at a specific URL (normally the one carrying the
+        /// process token), honouring the configured open mode.
+        ///
+        /// Edge PWA mode cannot navigate to an arbitrary URL: the window is
+        /// addressed by --app-id. So there the token is not applicable and the
+        /// normal app launch is used, with a caller-supplied note explaining the
+        /// substitution - the alternative would be silently launching a surface
+        /// that ignores the requested URL.
+        /// </summary>
+        public string OpenWebUrl(TrayConfig cfg, string url, string pwaNote)
+        {
+            try
+            {
                 if (cfg.OpenMode == "app" && !string.IsNullOrEmpty(cfg.EdgeAppId))
                 {
-                    return OpenWebAsEdgeApp(cfg);
+                    string launched = OpenWebAsEdgeApp(cfg);
+                    return pwaNote == null ? launched : launched + "；" + pwaNote;
                 }
-                Process.Start(cfg.WebUrl);
-                return "已打开 " + cfg.WebUrl;
+
+                Process.Start(url);
+                return "已打开 " + url;
             }
             catch (Exception ex)
             {

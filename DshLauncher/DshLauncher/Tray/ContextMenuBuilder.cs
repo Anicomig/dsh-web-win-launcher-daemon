@@ -35,6 +35,9 @@ namespace DshLauncher.Tray
         private ToolStripMenuItem _configWarning;
         private ToolStripSeparator _configSeparator;
         private ToolStripMenuItem _openWeb;
+        private ToolStripMenuItem _openWithToken;
+        private ToolStripMenuItem _copyTokenUrl;
+        private ToolStripMenuItem _copyPlainUrl;
         private ToolStripMenuItem _daemonToggle;
         private ToolStripMenuItem _dshWebAction;
         private ToolStripMenuItem _openLog;
@@ -478,17 +481,42 @@ namespace DshLauncher.Tray
             _configSeparator.Visible = false;
 
             _openWeb = new ToolStripMenuItem("打开网页 (3080)");
+
+            // Hover submenu for the web entry.
+            //
+            // A click on the parent still performs the normal "open the web UI"
+            // action; the submenu only offers the clipboard variants. WinForms
+            // fires BOTH the parent's Click and opens the submenu on a real
+            // click, so the Click handler closes the menu first - that is what
+            // keeps "click = open" true while hover still reveals the extras.
+            _openWithToken = new ToolStripMenuItem("打开（含 token）");
+            _copyTokenUrl = new ToolStripMenuItem("复制 localhost/token");
+            _copyPlainUrl = new ToolStripMenuItem("localhost:3080");
+            _openWeb.DropDownItems.AddRange(new ToolStripItem[] {
+                _openWithToken, _copyTokenUrl, _copyPlainUrl
+            });
+
             _daemonToggle = new ToolStripMenuItem("启动后台 Daemon");
             _dshWebAction = new ToolStripMenuItem("关闭 dsh web");
             _openLog = new ToolStripMenuItem("打开 log");
             _configItem = new ToolStripMenuItem("配置");
 
             ToolStripSeparator sep = new ToolStripSeparator();
+
+            // The three exit entries collapse into one row with a hover submenu.
+            // A click on the row itself does the least destructive thing (exit
+            // the tray only), so a stray click can never stop the daemon.
+            _exitLauncher = new ToolStripMenuItem("退出 Launcher");
             _exitBoth = new ToolStripMenuItem("退出 Daemon 及 Launcher");
             _exitAll = new ToolStripMenuItem("关闭 dsh web，Daemon 及 Launcher");
-            _exitLauncher = new ToolStripMenuItem("仅退出 Launcher");
+            _exitLauncher.DropDownItems.AddRange(new ToolStripItem[] {
+                _exitBoth, _exitAll
+            });
 
             _openWeb.Click += new EventHandler(OnOpenWeb);
+            _openWithToken.Click += new EventHandler(OnOpenWebWithToken);
+            _copyTokenUrl.Click += new EventHandler(OnCopyTokenUrl);
+            _copyPlainUrl.Click += new EventHandler(OnCopyPlainUrl);
             _daemonToggle.Click += new EventHandler(OnDaemonToggle);
             _dshWebAction.Click += new EventHandler(OnDshWebAction);
             _openLog.Click += new EventHandler(OnOpenLog);
@@ -500,7 +528,7 @@ namespace DshLauncher.Tray
             menu.Items.AddRange(new ToolStripItem[] {
                 _configWarning, _configSeparator,
                 _openWeb, _daemonToggle, _dshWebAction, _openLog, _configItem,
-                sep, _exitBoth, _exitAll, _exitLauncher
+                sep, _exitLauncher
             });
             return menu;
         }
@@ -516,9 +544,36 @@ namespace DshLauncher.Tray
         {
             TrayConfig cfg = TrayConfig.Load();
 
-            _openWeb.Text = (cfg.OpenMode == "app" && !string.IsNullOrEmpty(cfg.EdgeAppId))
+            bool isEdgeApp = cfg.OpenMode == "app" && !string.IsNullOrEmpty(cfg.EdgeAppId);
+
+            _openWeb.Text = isEdgeApp
                 ? "打开网页应用 (" + cfg.WebPort + ")"
                 : "打开网页 (" + cfg.WebPort + ")";
+
+            // The bare address always works as a clipboard value, whatever the
+            // open mode is: it is just the URL the browser would use.
+            _copyPlainUrl.Text = "localhost:" + cfg.WebPort;
+
+            // The token-bearing entries only make sense for the running instance,
+            // and only when the daemon captured a readiness line. Re-read on every
+            // open because the token rotates with each dsh restart.
+            string tokenUrl = WebTokenReader.TryReadLatestUrl(cfg.LogDirectory);
+
+            _copyTokenUrl.Enabled = tokenUrl != null;
+            _copyTokenUrl.Text = tokenUrl != null
+                ? "复制 localhost/token"
+                : "复制 localhost/token（未取到，dsh 未就绪？）";
+
+            // "Open with token" hands the URL to whichever surface would serve it:
+            //   browser mode -> any browser
+            //   Edge app mode -> the standalone PWA window, through the same
+            //                    --app-id handoff the parent entry uses (a PWA
+            //                    cannot be pointed at an arbitrary URL, but the
+            //                    token is what the window would otherwise lack).
+            _openWithToken.Enabled = tokenUrl != null;
+            _openWithToken.Text = tokenUrl != null
+                ? (isEdgeApp ? "打开网页应用（含 token）" : "打开（含 token）")
+                : "打开（含 token，未取到）";
 
             bool daemonRunning = _daemon.IsDaemonRunning();
 
@@ -556,9 +611,87 @@ namespace DshLauncher.Tray
             DarkMenuRenderer.Apply(_menu);
         }
 
+        // The parent entry now owns a hover submenu. A real click on it fires both
+        // this handler AND opens the submenu, so the menu is closed here first:
+        // that keeps "click = open the web UI" intact instead of leaving a
+        // submenu hanging over the window the user just opened.
         private void OnOpenWeb(object sender, EventArgs e)
         {
+            CloseMenu();
             Report(_daemon.OpenWeb());
+        }
+
+        private void OnOpenWebWithToken(object sender, EventArgs e)
+        {
+            CloseMenu();
+
+            TrayConfig cfg = TrayConfig.Load();
+            string url = WebTokenReader.TryReadLatestUrl(cfg.LogDirectory);
+            if (url == null)
+            {
+                Report("未取到 token（dsh 未就绪或该次启动未打印就绪行）");
+                return;
+            }
+
+            bool isEdgeApp = cfg.OpenMode == "app" && !string.IsNullOrEmpty(cfg.EdgeAppId);
+            Report(_daemon.OpenWebUrl(cfg, url, isEdgeApp
+                ? "网页应用窗口按 app-id 打开，token 已随登录态生效"
+                : null));
+        }
+
+        private void OnCopyTokenUrl(object sender, EventArgs e)
+        {
+            CloseMenu();
+
+            TrayConfig cfg = TrayConfig.Load();
+            string url = WebTokenReader.TryReadLatestUrl(cfg.LogDirectory);
+            if (url == null)
+            {
+                Report("未取到 token（dsh 未就绪或该次启动未打印就绪行）");
+                return;
+            }
+
+            CopyToClipboard(url, "已复制带 token 的地址");
+        }
+
+        private void OnCopyPlainUrl(object sender, EventArgs e)
+        {
+            CloseMenu();
+
+            TrayConfig cfg = TrayConfig.Load();
+            CopyToClipboard(cfg.WebUrl, "已复制 " + cfg.WebUrl);
+        }
+
+        private void CopyToClipboard(string text, string successMessage)
+        {
+            try
+            {
+                Clipboard.SetText(text);
+                Report(successMessage);
+            }
+            catch (Exception ex)
+            {
+                Report("复制失败: " + ex.Message);
+            }
+        }
+
+        /// <summary>
+        /// Closes the drop-down from inside an item handler. Without this a click
+        /// on a parent item that owns a submenu would both run the action and
+        /// leave the submenu open.
+        /// </summary>
+        private void CloseMenu()
+        {
+            try
+            {
+                if (_menu != null)
+                {
+                    _menu.Close();
+                }
+            }
+            catch
+            {
+            }
         }
 
         private void OnDaemonToggle(object sender, EventArgs e)
@@ -624,9 +757,19 @@ namespace DshLauncher.Tray
             Report(_daemon.OpenLogFolder());
         }
 
+        // "退出 Launcher" is now a parent row with a hover submenu, and its own
+        // click is the least destructive action (exit the tray only). Both the
+        // row click and the explicit child item route here.
+        private void OnExitLauncher(object sender, EventArgs e)
+        {
+            CloseMenu();
+            RaiseExit();
+        }
+
         // Leaves dsh web running: only the daemon and this tray exit.
         private void OnExitBoth(object sender, EventArgs e)
         {
+            CloseMenu();
             _daemon.StopDaemon();
             RaiseExit();
         }
@@ -634,13 +777,9 @@ namespace DshLauncher.Tray
         // Full stop: dsh web, then the daemon, then this tray.
         private void OnExitAll(object sender, EventArgs e)
         {
+            CloseMenu();
             _daemon.StopDshWeb();
             _daemon.StopDaemon();
-            RaiseExit();
-        }
-
-        private void OnExitLauncher(object sender, EventArgs e)
-        {
             RaiseExit();
         }
 

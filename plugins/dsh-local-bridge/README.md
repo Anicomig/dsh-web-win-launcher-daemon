@@ -129,12 +129,42 @@ curl -s -H "X-DSH-Bridge-Secret: $(cat ~/.dsh/local-bridge.secret)" \
 
 | 项 | 值 | 来源 |
 |---|---|---|
-| 标题 | **Get Token URL** | `locale/en.json` + `locale/zh-CN.json` 的 `meta.title` |
+| 标题 | **Get Token URL** | `locale/en.json`、`locale/zh.json`、`locale/zh-CN.json` 的 `meta.title` |
 | 说明 | 一句话描述 + 用途 | 同上 `meta.description` |
-| 图标 | 蓝色节点连接图 | `package.json` 的 `icon` → `assets/plugin-icon.svg` |
+| 图标 | 蓝色节点连接图 | `exports["./icon"]` → `icon.svg` |
 
 上游没有这三样，插件列表里会显示裸包名 `dsh-local-bridge` 和空白图标 —— 这是内置版
 补上的。
+
+### 关键：`exports` 必须声明这三个子路径
+
+DSH 是以**包子路径**的形式去读这些资源的：
+
+```
+resolve('dsh-local-bridge/locale/en.json')
+resolve('dsh-local-bridge/icon')
+resolve('dsh-local-bridge/package.json')
+```
+
+Node 的 `exports` 字段一旦存在，就会**封死所有未列出的子路径**。少写一行，DSH 拿到的是
+`ERR_PACKAGE_PATH_NOT_EXPORTED`，于是静默回退成包名 + 无图标 —— 这正是第一版的现象。
+
+所以 `package.json` 必须有：
+
+```json
+"exports": {
+  ".": "./lib/index.js",
+  "./locale/*.json": "./locale/*.json",
+  "./icon": "./icon.svg",
+  "./package.json": "./package.json"
+}
+```
+
+且 `files` 要包含 `locale` 与 `icon.svg`，否则发布包里没有这些文件。
+
+> 对照参考：`dsh-minimax-image` 就是这么写的 —— 它的 `exports` 里同时有
+> `"./locale/*.json"`、`"./icon"`、`"./package.json"`，locale 文件名用 `en.json` + `zh.json`。
+> 本插件额外多一个 `zh-CN.json`，两种中文区域都覆盖。
 
 ---
 
@@ -186,11 +216,12 @@ group/world-readable 位可断言）。Linux/macOS 上应全绿。
 
 | 改动 | 原因 |
 |---|---|
-| `package.json` 增加 `icon` | 上游没有图标，列表里是空白方块 |
-| 新增 `locale/en.json`、`locale/zh-CN.json` | 上游标题回退成裸包名；现在显示 **Get Token URL** 并带说明 |
-| `files` 增加 `locale`、`assets` | 让上述目录进发布包 |
+| `exports` 增加 `"./locale/*.json"`、`"./icon"`、`"./package.json"` | **关键修复**。上游的 `exports` 只声明了 `"."`，Node 会封死其余子路径，DSH 读到 `ERR_PACKAGE_PATH_NOT_EXPORTED`，于是标题回退成包名、图标为空 |
+| 新增 `icon.svg`（包根） | 上游没有图标，列表里是空白方块 |
+| 新增 `locale/en.json`、`locale/zh.json`、`locale/zh-CN.json` | 显示 **Get Token URL** 并带说明 |
+| `files` 增加 `locale`、`icon.svg` | 让上述文件进发布包 |
 | `test/index.test.js` 两个 POSIX 断言加 Windows 跳过 | 环境差异，非代码缺陷 |
-| 版本 0.1.2 → 0.1.3 | 标记内置修改版 |
+| 版本 0.1.2 → 0.1.4 | 标记内置修改版 |
 
 上游原始说明保留在 [`README.upstream.md`](README.upstream.md)。
 

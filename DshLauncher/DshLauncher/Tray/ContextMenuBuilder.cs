@@ -294,6 +294,43 @@ namespace DshLauncher.Tray
             return (ExStyle(hWnd) & WsExToolWindow) != 0;
         }
 
+        /// <summary>
+        /// Keeps a hover submenu off the taskbar.
+        ///
+        /// The parent row's drop-down is its own top-level window, so the style
+        /// applied to the main menu does not reach it. Without WS_EX_TOOLWINDOW an
+        /// unowned, visible popup is exactly what the shell awards a taskbar button
+        /// to - and because the submenu outlives the parent closing, that button
+        /// stays behind as a stray taskbar entry until the submenu is dismissed.
+        /// Measured: hovering either submenu of the tray menu added one.
+        ///
+        /// DropDownOpening is the hook because the drop-down is created lazily: the
+        /// handle does not exist until the first time the submenu is opened, and
+        /// the style has to be in place before Show() creates the shell's button.
+        /// Touching .Handle here forces creation while it is still hidden, which is
+        /// the same ordering the main menu relies on.
+        /// </summary>
+        private static void HardenSubmenu(ToolStripMenuItem parent)
+        {
+            if (parent == null) return;
+
+            parent.DropDownOpening += delegate
+            {
+                try
+                {
+                    ToolStripDropDown drop = parent.DropDown;
+                    if (drop != null)
+                    {
+                        SetToolWindow(drop.Handle, true);
+                    }
+                }
+                catch
+                {
+                    // Never let a cosmetic fix break the menu.
+                }
+            };
+        }
+
         private string _lastDiag = string.Empty;
 
         private static string Fmt(IntPtr h)
@@ -503,6 +540,7 @@ namespace DshLauncher.Tray
             _openWeb.DropDownItems.AddRange(new ToolStripItem[] {
                 _openInBrowser, _copyTokenUrl, _copyPlainUrl
             });
+            HardenSubmenu(_openWeb);
 
             _daemonToggle = new ToolStripMenuItem("启动后台 Daemon");
             _dshWebAction = new ToolStripMenuItem("关闭 dsh web");
@@ -527,6 +565,7 @@ namespace DshLauncher.Tray
             _exitLauncher.DropDownItems.AddRange(new ToolStripItem[] {
                 _stopAllKeepTray, _exitBoth, _exitAll
             });
+            HardenSubmenu(_exitLauncher);
 
             _openWeb.Click += new EventHandler(OnOpenWeb);
             _openInBrowser.Click += new EventHandler(OnOpenInBrowser);

@@ -25,6 +25,32 @@ if not exist "%CSC%" (
 
 if not exist "%ROOT%\dist" mkdir "%ROOT%\dist"
 
+rem --- version ---
+rem One place for the number, so file properties, the daemon banner and the
+rem release tag cannot drift apart. Bump here together with the daemon script.
+set VERSION=0.2.0.0
+rem Split into the four numeric parts csc's /win32res-adjacent attributes need.
+for /f "tokens=1-4 delims=." %%a in ("%VERSION%") do (
+  set V_MAJOR=%%a
+  set V_MINOR=%%b
+  set V_BUILD=%%c
+  set V_REV=%%d
+)
+
+rem Generate the version resource. csc has no /version flag for a winexe, so the
+rem assembly attributes go in a generated source file instead - the same thing
+rem AssemblyInfo.cs would do, without adding a file the build has to keep in sync.
+> "%ROOT%\dist\VersionInfo.cs" (
+  echo using System.Reflection;
+  echo [assembly: AssemblyTitle^("DSH Web Launcher Daemon Tray"^)]
+  echo [assembly: AssemblyDescription^("Tray for the DSH Web Launcher Daemon"^)]
+  echo [assembly: AssemblyProduct^("DshLauncher"^)]
+  echo [assembly: AssemblyCompany^(""^)]
+  echo [assembly: AssemblyVersion^("%VERSION%"^)]
+  echo [assembly: AssemblyFileVersion^("%VERSION%"^)]
+  echo [assembly: AssemblyInformationalVersion^("%VERSION%"^)]
+)
+
 rem --- compile ---
 rem Two icon resources are embedded: the dark-taskbar variant (white glyph) and
 rem the light-taskbar variant (black glyph). The app picks one at startup from
@@ -50,6 +76,7 @@ rem visible whichever theme the user runs.
   "%PROJDIR%\Tray\WebTokenReader.cs" ^
   "%PROJDIR%\Tray\BridgeClient.cs" ^
   "%PROJDIR%\Properties\Resources.Designer.cs" ^
+  "%ROOT%\dist\VersionInfo.cs" ^
   /win32icon:"%ICO%" ^
   /resource:"%ICO%",DshLauncher.Properties.Resources.dshLauncherIcon ^
   /resource:"%ICO_LIGHT%",DshLauncher.Properties.Resources.dshLauncherIconLight

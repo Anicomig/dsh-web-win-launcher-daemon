@@ -4,6 +4,11 @@
 # 守护目标：node.exe "<dsh>\lib\bin.js" web --host <host> --port <port> --no-open
 # 健康判据：TCP 端口监听（主） + node 进程指纹（辅）
 
+# Release version. Kept in step with DshLauncher\build.cmd's VERSION and the git
+# tag, so a log line is enough to tell which build produced it. PS2EXE also takes
+# this as -version at compile time; see README_DSH.md.
+$script:DAEMON_VERSION = '0.2.0'
+
 # Resolve the application directory.
 #
 # Under PS2EXE-compiled hosts (verified with PS2EXE 1.0.18, -noConsole) BOTH
@@ -224,6 +229,7 @@ if ($currentExePath) {
 $script:PROFILE_DIR = Join-Path (Join-Path $CONFIG_DSH_HOME "profiles") $CONFIG_DSH_PROFILE
 
 Write-Log "=== DSH daemon started (PID=$PID, Name=$script:PROCESS_NAME) ==="
+Write-Log "Version: $script:DAEMON_VERSION"
 Write-Log "Host: AppDir=$script:APP_DIR, ExeHost=$($PSVersionTable.PSEdition), Compiled=$([string]::IsNullOrEmpty($PSScriptRoot))"
 Write-Log "Config: Host=$CONFIG_HOST, Port=$CONFIG_PORT, Profile=$CONFIG_DSH_PROFILE"
 Write-Log "Intervals: Short=$CONFIG_PORT_CHECK_INTERVAL/$CONFIG_PROC_CHECK_INTERVAL sec, Long=$CONFIG_DAEMON_PORT_ONLY_INTERVAL sec"

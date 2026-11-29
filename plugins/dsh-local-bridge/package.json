@@ -13,7 +13,7 @@
     "./icon": "./icon.svg",
     "./package.json": "./package.json"
   },
-  "files": ["lib", "locale", "icon.svg", "cordis.patch.yml", "README.md", "LICENSE"],
+  "files": ["lib", "locale", "icon.svg", "cordis.patch.yml", "README.md", "README.upstream.md", "docs", "LICENSE"],
   "scripts": { "test": "node --test" },
   "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
   "keywords": ["dsh", "deepseek-harness", "local", "authentication", "cli"],

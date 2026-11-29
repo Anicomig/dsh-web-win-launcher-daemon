@@ -71,7 +71,10 @@ namespace DshLauncher.Tray
 
         // Local loopback only. This bounds a menu right-click: the probe runs on
         // every open (by design - see the class comment), so it must never hang.
-        private const int ProbeTimeoutMs = 800;
+        // 300ms is ample for 127.0.0.1 (a healthy round trip measures ~5ms) while
+        // keeping the worst case - a wedged dsh web that accepts but never replies -
+        // short enough that the menu still feels immediate.
+        private const int ProbeTimeoutMs = 300;
 
         private static readonly Regex TokenField = new Regex(
             "\"token\"\\s*:\\s*\"(?<v>[^\"]*)\"", RegexOptions.Compiled);
@@ -332,13 +335,16 @@ namespace DshLauncher.Tray
         }
 
         /// <summary>
-        /// Sends the token once so the browser profile acquires its session
-        /// cookie. Used before launching the Edge PWA: a PWA window cannot carry
-        /// the token on its command line (measured - --app-url drops the query),
-        /// so the cookie has to exist beforehand or the window opens blank with
-        /// "dsh web authentication required".
+        /// Returns true when the token is currently accepted by the server.
+        ///
+        /// NOT a cookie seeding step. Kept deliberately honest: this only proves
+        /// the server would mint a cookie for this token. It cannot put that
+        /// cookie into the browser profile - the Set-Cookie it receives is
+        /// discarded (no CookieContainer), and the Edge cookie store is written
+        /// only by the browser itself. Recovering an expired cookie is what the
+        /// menu's "打开网页" entry is for.
         /// </summary>
-        internal static bool TrySeedCookie(int port, string token)
+        internal static bool IsTokenAccepted(int port, string token)
         {
             return ProbeAccepts(port, token);
         }
@@ -404,16 +410,23 @@ namespace DshLauncher.Tray
                 return string.CompareOrdinal(b.Name, a.Name);
             });
 
-            int scanned = 0;
+            // Only the newest file is probed.
+            //
+            // Each probe can cost up to ProbeTimeoutMs, and this whole method runs
+            // on the UI thread before the menu is shown. Scanning five files was
+            // measured at ~4s against a listener that accepts but never answers
+            // (a wedged dsh web still holding the port), during which a right-click
+            // appears to do nothing. The newest log is also the only one that can
+            // belong to the running instance: an older file's token died with its
+            // process, and layer 3 would reject it anyway.
             foreach (FileInfo f in files)
             {
-                if (scanned++ >= 5) break;
-
                 string token = TryExtractToken(f.FullName, expectedPort);
                 if (token != null && ProbeAccepts(expectedPort, token))
                 {
                     return token;
                 }
+                break;
             }
             return null;
         }

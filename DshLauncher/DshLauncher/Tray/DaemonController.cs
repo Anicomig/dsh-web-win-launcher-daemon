@@ -162,29 +162,31 @@ namespace DshLauncher.Tray
         }
 
         /// <summary>
-        /// Launches the Edge PWA. When a token is available it is exchanged for a
-        /// session cookie FIRST: a PWA window cannot be pointed at an arbitrary URL
-        /// (measured - --app-url drops the query and the window opens blank with
-        /// "dsh web authentication required"), so the cookie has to already exist
-        /// in the shared Edge profile. With a cookie in place the plain --app-id
-        /// launch lands on the normal UI.
+        /// Launches the Edge PWA window.
+        ///
+        /// The PWA cannot be authenticated from here. Its window is addressed by
+        /// --app-id, so it cannot be pointed at a URL carrying the token
+        /// (measured: --app-url drops the query and the window opens blank with
+        /// "dsh web authentication required"). And this process cannot put the
+        /// cookie in the profile either - a request sent from here receives
+        /// Set-Cookie and discards it, because only the browser writes its own
+        /// cookie store.
+        ///
+        /// So the PWA relies on the profile's existing session cookie, which lasts
+        /// 30 days and is backed by a persisted signing secret. When it has expired
+        /// or been cleared, the user recovers through the "打开网页" entry, which
+        /// opens the authenticated URL in the browser and lets it store the cookie
+        /// properly. That is why that entry stays in the submenu.
         /// </summary>
         private string OpenWebAsEdgeAppWithCookie(TrayConfig cfg, string token)
         {
-            bool seeded = false;
-            if (token != null)
-            {
-                seeded = TokenStore.TrySeedCookie(cfg.WebPort, token);
-            }
-
             string result = OpenWebAsEdgeApp(cfg);
+
+            // Say something only when the outcome is genuinely uncertain: no token
+            // at all means we cannot even guess whether the cookie is still good.
             if (token == null)
             {
                 return result + "；未取到有效 token，若窗口空白请用「打开网页」重新登录";
-            }
-            if (!seeded)
-            {
-                return result + "；token 校验时连接失败，若窗口空白请用「打开网页」重新登录";
             }
             return result;
         }

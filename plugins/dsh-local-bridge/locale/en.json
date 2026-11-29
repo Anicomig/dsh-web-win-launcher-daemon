@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Get Token URL",
+    "description": "Hands local tools the current DSH Web URL with a freshly minted token, so nothing has to be copied out of a terminal. Powers the DshLauncher tray menu's \"copy localhost/token\" entry."
+  }
+}

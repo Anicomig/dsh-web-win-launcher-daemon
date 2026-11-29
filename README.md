@@ -89,6 +89,68 @@
 还没「打开过」——窗口会给出三步引导：打开网址 → ⋮ 菜单 → 「将此站点作为应用
 安装」→ 打开一次 → 回来点「重新检测」。
 
+### 复制 / 打开带 token 的地址
+
+裸地址 `http://127.0.0.1:3080/` 在没有会话 cookie 的机器上会返回 **401**。真正能
+直接进去的是带 token 的地址。托盘那个菜单项悬浮就会展开子菜单：
+
+| 配置 | 父项 | 子项 |
+|---|---|---|
+| 默认浏览器 | `打开网页 (3080)` | `复制 localhost/token`、`localhost:3080` |
+| Edge 网页应用 | `打开网页应用 (3080)` | `打开网页`、`复制 localhost/token`、`localhost:3080` |
+
+- 点父项仍是原来的行为（浏览器 / 网页应用）
+- `复制 localhost/token` 把带 token 的完整地址放进剪贴板
+- `打开网页` 只在网页应用模式下出现：PWA 窗口**无法**被指向任意 URL，cookie 过期后
+  窗口会空白，用这一项走浏览器重新登录一次即可
+- **取不到有效 token 时，带 token 的项会隐藏**（不是置灰）
+
+token 从哪来？见下一节。
+
+## DSH 插件：dsh-local-bridge
+
+`dsh web` 的 token 由进程内 `randomBytes` 生成，**不落盘、不进环境变量**，重启就换。
+要让托盘知道「现在这个 token 是什么」，靠的是内置插件
+[`plugins/dsh-local-bridge`](plugins/dsh-local-bridge/README.md) —— 它跑在 DSH 进程
+内部，用 `ctx.connection.authenticatedUrl()` **现场铸造**一个永远新鲜的地址。
+
+| 项 | 说明 |
+|---|---|
+| 插件页名称 | **Get Token URL** |
+| 路由 | `GET /local-bridge/auth`（仅 loopback，需回传每次启动的共享密钥） |
+| 装不装 | **推荐装**。不装也能用，托盘会回退到读捕获日志（可能拿到过期 token） |
+
+### 安装
+
+**最简单：复制下面这一行，粘到 插件 → 添加插件 的输入框，回车。**
+
+```
+github:Anicomig/dsh-web-win-launcher-daemon#path:/plugins/dsh-local-bridge
+```
+
+> 必须带 `#path:/plugins/dsh-local-bridge`。本仓库是多内容仓库（还有 C# 托盘、配置
+> 窗口、脚本），仓库根没有 `package.json`，只填仓库地址会失败。
+
+装完**完整重启 DSH 进程**（不是重载配置）。
+
+命令行等价写法：
+
+```bash
+dsh plugin --profile web add \
+  "github:Anicomig/dsh-web-win-launcher-daemon#path:/plugins/dsh-local-bridge"
+```
+
+也可以从解压后的发布目录装本地包：
+
+```bash
+dsh plugin --profile web add "<解压目录>/plugins/dsh-local-bridge"
+```
+
+或 GUI：**插件 → 添加插件 → 选择本地目录**。
+
+> 已知限制：`$DSH_HOME/local-bridge.secret` 是全局唯一的，多实例同时跑时只有最后启动
+> 的那个桥接可用，其它会 403 并回退到日志。详见插件自己的 README。
+
 ## 配置窗口
 
 `ConfigHost\DshConfigHost.exe` 是一个暗色单窗口编辑器，对应
@@ -139,6 +201,8 @@ DshLauncherDaemon.ps1          守护进程源码
 DshLauncherDaemon_Config.ps1   运行时配置（你自己改，或用 ConfigHost；首次 Install 生成）
 DshLauncher\                   托盘程序源码 + build.cmd
 ConfigHost\                    配置窗口源码 + wwwroot 页面 + default-config.ps1 模板
+plugins\                       随项目分发的 DSH 插件
+  dsh-local-bridge\             Get Token URL：给托盘提供带 token 的地址
 autostart\                     静默启动用的 VBS（.lnk 由 Install 生成，不入库）
 assets\                        托盘图标
 scripts\                       Install / Initialization / uninstall / Fixed 的实现

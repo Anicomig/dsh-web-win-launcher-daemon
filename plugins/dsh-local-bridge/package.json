@@ -1,0 +1,19 @@
+{
+  "name": "dsh-local-bridge",
+  "version": "0.1.3",
+  "description": "让本机工具直接取得当前 DSH Web 的带 token 地址，无需从终端复制",
+  "license": "MIT",
+  "type": "module",
+  "main": "./lib/index.js",
+  "types": "./lib/types/index.d.ts",
+  "icon": "./assets/plugin-icon.svg",
+  "engines": { "dsh": ">=0.1.5-rc.1", "node": ">=20" },
+  "exports": {
+    ".": { "types": "./lib/types/index.d.ts", "default": "./lib/index.js" }
+  },
+  "files": ["lib", "locale", "assets", "cordis.patch.yml", "README.md", "LICENSE"],
+  "scripts": { "test": "node --test" },
+  "dsh": { "bundle": { "patch": "./cordis.patch.yml" } },
+  "keywords": ["dsh", "deepseek-harness", "local", "authentication", "cli"],
+  "repository": { "type": "git", "url": "git+https://github.com/jijiwu3526/dsh-local-bridge.git" }
+}

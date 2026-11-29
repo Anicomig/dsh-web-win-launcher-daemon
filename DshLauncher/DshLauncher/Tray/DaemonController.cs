@@ -86,6 +86,57 @@ namespace DshLauncher.Tray
         }
 
         /// <summary>
+        /// The authenticated URL for the instance serving the configured port, or
+        /// null when none can be had.
+        ///
+        /// Primary source is the in-process `dsh-local-bridge` plugin: it mints a
+        /// fresh URL from the running DSH process, so what comes back is by
+        /// construction the current token - there is nothing to be stale.
+        ///
+        /// Fallback is the captured stdout log, for installs without the plugin.
+        /// That path can hand back a token from an earlier process, so it is only
+        /// used when the bridge is unavailable, and the caller is expected to treat
+        /// a wrong answer as "the browser will 401" rather than as a crash.
+        /// </summary>
+        public string ResolveTokenUrl(TrayConfig cfg)
+        {
+            if (cfg == null) return null;
+
+            // 1) the bridge plugin (fresh by construction)
+            string fromBridge = BridgeClient.TryGetUrl(cfg.DshHome, cfg.WebPort);
+            if (!string.IsNullOrEmpty(fromBridge)) return fromBridge;
+
+            // 2) captured log (best effort, no plugin)
+            return WebTokenReader.TryReadLatestUrl(cfg.LogDirectory);
+        }
+
+        /// <summary>
+        /// Opens the web UI in the default browser, explicitly at the authenticated
+        /// URL when one is available.
+        ///
+        /// This is the "打开网页" entry under the PWA parent. It exists because a PWA
+        /// window cannot be pointed at a token URL: when the profile's session cookie
+        /// has expired the PWA opens blank, and a real browser navigation to the
+        /// token URL is what re-establishes it.
+        /// </summary>
+        public string OpenWebInBrowser()
+        {
+            try
+            {
+                TrayConfig cfg = _configProvider();
+                string url = ResolveTokenUrl(cfg);
+                if (string.IsNullOrEmpty(url)) url = cfg.WebUrl;
+
+                Process.Start(url);
+                return "已打开 " + url;
+            }
+            catch (Exception ex)
+            {
+                return "打开网页失败: " + ex.Message;
+            }
+        }
+
+        /// <summary>
         /// Opens the web UI at a specific URL (normally the one carrying the
         /// process token), honouring the configured open mode.
         ///

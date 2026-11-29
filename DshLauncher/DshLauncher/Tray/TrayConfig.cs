@@ -47,6 +47,9 @@ namespace DshLauncher.Tray
         // 打开方式：来自 DshLauncherDaemon_Config.ps1（不是 JSON）
         private string _openMode = "browser";
         private string _edgeAppId = "";
+        // CONFIG_DSH_HOME, resolved on first use (see the DshHome property).
+        private string _dshHome = string.Empty;
+        private bool _dshHomeLoaded;
 
         // Absolute path to DshLauncherDaemon.exe, read from the JSON file.
         public string DaemonExePath { get { return _daemonExePath; } }
@@ -73,6 +76,63 @@ namespace DshLauncher.Tray
 
         // Human readable reason the last Load() fell back to defaults; null if fine.
         public string LoadError { get { return _loadError; } }
+
+        /// <summary>
+        /// The DSH home the daemon pins for its child, read from
+        /// CONFIG_DSH_HOME in DshLauncherDaemon_Config.ps1.
+        ///
+        /// The bridge plugin writes its shared secret under this home, so reading
+        /// it from the daemon's own config (rather than from the tray's ambient
+        /// environment) guarantees both look at the same file. Empty when the
+        /// config cannot be read; the caller then falls back to ~/.dsh.
+        ///
+        /// Read lazily and cached per instance: the menu refreshes on every
+        /// right-click and re-reading a file each time would be wasted work.
+        /// </summary>
+        public string DshHome
+        {
+            get
+            {
+                if (_dshHomeLoaded) return _dshHome;
+
+                _dshHomeLoaded = true;
+                try
+                {
+                    string dir = _daemonDirectory;
+                    if (!string.IsNullOrEmpty(dir))
+                    {
+                        string configPs1 = Path.Combine(dir, DaemonConfigFileName);
+                        if (File.Exists(configPs1))
+                        {
+                            string text;
+                            try
+                            {
+                                text = File.ReadAllText(configPs1, Encoding.UTF8);
+                            }
+                            catch (Exception)
+                            {
+                                text = File.ReadAllText(configPs1);
+                            }
+
+                            // $CONFIG_DSH_HOME = "C:\Users\x\.dsh"   (value always quoted)
+                            Match m = Regex.Match(text,
+                                "\\$\\s*CONFIG_DSH_HOME\\s*=\\s*[\"']([^\"']+)[\"']",
+                                RegexOptions.Multiline);
+                            if (m.Success)
+                            {
+                                _dshHome = m.Groups[1].Value.Trim();
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                    _dshHome = string.Empty;
+                }
+
+                return _dshHome;
+            }
+        }
 
         private TrayConfig()
         {

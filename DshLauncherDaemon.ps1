@@ -275,6 +275,9 @@ function Start-DshWeb {
             -WindowStyle Hidden `
             -RedirectStandardOutput $webLog `
             -PassThru
+        # Remembered so the main loop can publish the token once the readiness
+        # line lands in this file.
+        $script:WEB_CAPTURE_LOG = $webLog
     } else {
         Write-Log "Starting dsh web (no log capture)"
         Write-Log "  node $argString  (cwd=$workDir)"
@@ -283,6 +286,7 @@ function Start-DshWeb {
             -WorkingDirectory $workDir `
             -WindowStyle Hidden `
             -PassThru
+        $script:WEB_CAPTURE_LOG = $null
     }
 
     # Remember the child we spawned. PID liveness is reliable even where
@@ -350,7 +354,8 @@ $script:lastLaunchAt   = $null
 $script:consecFailures = 0
 # PID of the child we spawned; the primary liveness signal.
 $script:CHILD_PID      = $null
-
+# Capture log of the current dsh web run, used to publish the token.
+$script:WEB_CAPTURE_LOG = $null
 function Test-CanRestart {
     $now = Get-Date
     if ($script:lastLaunchAt) {
@@ -380,6 +385,121 @@ function Invoke-Launch {
     }
 }
 
+# Token publishing
+# ----------------
+# dsh prints "dsh web: http://host:port/?token=..." on stdout, and that line is the
+# only way to obtain the token (it is memory-only inside node). This daemon already
+# redirects that stdout into log\web_<ts>.log.
+#
+# The tray needs the token to hand out an authenticated URL, but a log file is not
+# a safe source on its own: a token belongs to the process that minted it, and
+# "newest log" can belong to an instance that has already exited. So the daemon
+# publishes what it captured into token.json, together with the identity of the
+# writer (port, pid, process start time). The tray re-validates all of that, and
+# probes the server, before trusting the value.
+function Publish-Token {
+    param([string] $WebLogPath)
+
+    if (-not $WebLogPath -or -not (Test-Path $WebLogPath)) { return }
+
+    $token = $null
+    try {
+        # The file is held open by node; read it without taking a write lock.
+        $fs = [System.IO.File]::Open($WebLogPath, 'Open', 'Read', 'ReadWrite')
+        try {
+            $sr = New-Object System.IO.StreamReader($fs)
+            $text = $sr.ReadToEnd()
+        } finally { $fs.Dispose() }
+    } catch { return }
+
+    # Take the LAST readiness line: a restart can append to the same capture.
+    $matches2 = [regex]::Matches($text, 'dsh web:\s+(?<url>https?://\S+)')
+    for ($i = $matches2.Count - 1; $i -ge 0; $i--) {
+        $url = $matches2[$i].Groups['url'].Value.TrimEnd('.', ',', ')')
+        $pm = [regex]::Match($url, ':(?<p>\d+)/')
+        if ($pm.Success) {
+            $p = [int]$pm.Groups['p'].Value
+            if ($p -ne $CONFIG_PORT) { continue }
+        }
+        $tm = [regex]::Match($url, '[?&]token=(?<t>[A-Za-z0-9_\-]+)')
+        if ($tm.Success) { $token = $tm.Groups['t'].Value; break }
+    }
+    if (-not $token) { return }
+
+    # The pid recorded must be the process that actually minted this token. When
+    # this daemon spawned the child we already know it; when we adopted an
+    # already-listening port we have to ask who owns the port.
+    $nodePid = $script:CHILD_PID
+    if (-not $nodePid) {
+        $nodePid = Get-PortOwnerPid
+    }
+    if (-not $nodePid) { return }
+
+    $pidStart = ''
+    try {
+        $proc = Get-Process -Id $nodePid -ErrorAction Stop
+        $pidStart = $proc.StartTime.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+    } catch { return }
+
+    $json = @{
+        token     = $token
+        port      = [int]$CONFIG_PORT
+        pid       = [int]$nodePid
+        pidStart  = $pidStart
+        writtenAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'")
+        source    = 'daemon'
+    } | ConvertTo-Json
+
+    $target = Join-Path $script:APP_DIR 'token.json'
+    $tmp = $target + '.tmp'
+    try {
+        [System.IO.File]::WriteAllText($tmp, $json, (New-Object System.Text.UTF8Encoding($false)))
+        if (Test-Path $target) {
+            [System.IO.File]::Replace($tmp, $target, $null)
+        } else {
+            [System.IO.File]::Move($tmp, $target)
+        }
+        Write-Log "Token published to token.json (pid $nodePid)"
+    } catch {
+        Write-Log "WARN: could not publish token.json: $($_.Exception.Message)"
+    }
+}
+
+# PID of the process listening on the configured port, or $null.
+function Get-PortOwnerPid {
+    try {
+        $conns = Get-NetTCPConnection -LocalPort $CONFIG_PORT -State Listen -ErrorAction Stop
+        if ($conns) {
+            $first = @($conns)[0]
+            if ($first.OwningProcess -gt 0) { return [int]$first.OwningProcess }
+        }
+    } catch { }
+    return $null
+}
+
+# Removes token.json: the token died with the process that minted it.
+function Clear-Token {
+    $target = Join-Path $script:APP_DIR 'token.json'
+    try {
+        if (Test-Path $target) { Remove-Item $target -Force }
+        $tmp = $target + '.tmp'
+        if (Test-Path $tmp) { Remove-Item $tmp -Force }
+    } catch { }
+}
+
+# Newest captured dsh web output, used when this daemon did not spawn the running
+# instance (it adopted a port that was already listening). Ordered by NAME: the
+# file is named web_<start-timestamp>.log, and its mtime only moves when buffered
+# output flushes, so mtime cannot order these reliably.
+function Find-LatestWebLog {
+    try {
+        $files = @(Get-ChildItem $script:LOG_DIR -Filter 'web_*.log' -ErrorAction SilentlyContinue)
+        if ($files.Count -eq 0) { return $null }
+        $sorted = $files | Sort-Object Name -Descending
+        return $sorted[0].FullName
+    } catch { return $null }
+}
+
 # Main Daemon Loop
 $script:STATE_WAITING = 0
 $script:STATE_ACTIVE = 1
@@ -388,6 +508,12 @@ $portListening = Test-PortListening
 if ($portListening) {
     $currentState = $script:STATE_ACTIVE
     Write-Log "Initial state: ACTIVE (port $CONFIG_PORT already listening, no action needed)"
+    # We did not spawn this instance, so there is no capture file of our own.
+    # Fall back to the newest readiness line in the log directory: dsh web writes
+    # it on every start, and the tray re-validates the value before trusting it
+    # (pid + process start time + a live 303 probe), so a stale log cannot leak
+    # through as a usable token.
+    Publish-Token -WebLogPath (Find-LatestWebLog)
 } else {
     $currentState = $script:STATE_WAITING
     Write-Log "Initial state: WAITING (port $CONFIG_PORT not listening, will start dsh web)"
@@ -402,7 +528,11 @@ while ($true) {
             $currentState = $script:STATE_ACTIVE
             $script:consecFailures = 0
             Write-Log "STATE: WAITING -> ACTIVE (port $CONFIG_PORT now listening)"
-            Start-Sleep -Seconds $CONFIG_DAEMON_PORT_ONLY_INTERVAL
+            # The port opens well before dsh prints its readiness line (~20s
+            # measured), so the token is almost never available at this instant.
+            # The ACTIVE branch below publishes it as soon as it appears; trying
+            # here would just fail silently.
+            Start-Sleep -Seconds $CONFIG_PORT_CHECK_INTERVAL
             continue
         }
 
@@ -430,11 +560,26 @@ while ($true) {
         }
     } else {
         if ($portListening) {
+            # Publish the token whenever token.json is absent, not just once.
+            #
+            # Two reasons it can be missing while we are ACTIVE:
+            #   - dsh prints its readiness line ~20s after the port opens, so the
+            #     first passes after WAITING -> ACTIVE find nothing to publish;
+            #   - the file is runtime state and can be removed by Initialization.cmd
+            #     or by an external cleanup, and a daemon that published once would
+            #     then never restore it.
+            # Publish-Token is cheap (one shared read of a small log) and returns
+            # immediately when there is no readiness line yet.
+            $tokenFile = Join-Path $script:APP_DIR 'token.json'
+            if (-not (Test-Path -LiteralPath $tokenFile)) {
+                Publish-Token -WebLogPath $script:WEB_CAPTURE_LOG
+            }
             Start-Sleep -Seconds $CONFIG_DAEMON_PORT_ONLY_INTERVAL
         } else {
             $currentState = $script:STATE_WAITING
             Write-Log "STATE: ACTIVE -> WAITING (port $CONFIG_PORT no longer listening)"
             Write-Log "[WAITING] dsh web crashed or exited, will restart..."
+            Clear-Token
             Invoke-Launch
         }
     }

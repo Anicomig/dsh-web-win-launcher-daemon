@@ -47,7 +47,7 @@ rem visible whichever theme the user runs.
   "%PROJDIR%\Tray\TrayConfig.cs" ^
   "%PROJDIR%\Tray\DshWebScope.cs" ^
   "%PROJDIR%\Tray\TcpListenerProbe.cs" ^
-  "%PROJDIR%\Tray\WebTokenReader.cs" ^
+  "%PROJDIR%\Tray\TokenStore.cs" ^
   "%PROJDIR%\Properties\Resources.Designer.cs" ^
   /win32icon:"%ICO%" ^
   /resource:"%ICO%",DshLauncher.Properties.Resources.dshLauncherIcon ^

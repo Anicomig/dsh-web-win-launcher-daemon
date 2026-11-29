@@ -339,6 +339,16 @@ function Invoke-Initialization {
     Write-JsonConfig -JsonPath $Layout.Json -DaemonExePath $Layout.DaemonExe -Port $port
     Write-Host ("   [2/5] DshLauncher.json ............... daemonExe 指向新位置, webPort={0}" -f $port) -ForegroundColor Green
 
+    # token.json 记录的是某个正在运行的 dsh web 进程的凭证，搬家后那个进程
+    # 早已不在，留着它只会让菜单拿着一个失效 token 去探测。直接删掉，
+    # 等下一次 daemon / 托盘启动 dsh web 时会重新写。
+    $tokenFile = Join-Path $Layout.Root 'token.json'
+    foreach ($f in @($tokenFile, ($tokenFile + '.tmp'))) {
+        if (Test-Path -LiteralPath $f) {
+            try { Remove-Item -LiteralPath $f -Force } catch { }
+        }
+    }
+
     # 3) 三个快捷方式：TargetPath / WorkingDirectory / IconLocation 全是绝对路径
     #    以前只重建守护进程那一个，托盘那个没人管 —— 换目录后就指向旧位置了。
     Write-Host '   [3/5] 快捷方式 .......................' -ForegroundColor Green

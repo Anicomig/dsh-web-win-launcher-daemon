@@ -57,6 +57,11 @@ namespace DshLauncher.Tray
         // Directory containing DaemonExePath. Derived, never read from JSON.
         public string DaemonDirectory { get { return _daemonDirectory; } }
 
+        // Where token.json lives: the installation root, i.e. DaemonDirectory.
+        // The daemon writes it there too, so both find the same file regardless of
+        // which component started dsh web.
+        public string InstallRoot { get { return _daemonDirectory; } }
+
         // DaemonDirectory + "\log". Derived, never read from JSON.
         public string LogDirectory { get { return _logDirectory; } }
 

@@ -1,4 +1,4 @@
-﻿// Tray\DshWebLauncher.cs - starts dsh web directly from the tray.
+// Tray\DshWebLauncher.cs - starts dsh web directly from the tray.
 //
 // The tray's "dsh web" menu item has three states; this file implements the third
 // one. When neither the daemon nor dsh web is running, the item starts dsh web on
@@ -162,7 +162,60 @@ namespace DshLauncher.Tray
                     si.EnvironmentVariables["DSH_PROFILE_DIR"] = profileDir;
                 }
 
-                Process child = Process.Start(si);
+                // Capture the readiness line into a file so the token can be
+                // recovered, WITHOUT handing the child a pipe.
+                //
+                // dsh prints "dsh web: http://.../?token=..." on stdout and that line
+                // is the only way to obtain the token (it is memory-only in node).
+                // A .NET RedirectStandardOutput pipe would be owned by THIS process,
+                // so "仅退出 Launcher" - which must leave dsh web running - would
+                // break it under a live node. Instead cmd.exe opens the file, node
+                // inherits that handle, and cmd exits immediately after spawning.
+                // Measured: killing cmd leaves node serving normally (probe 303),
+                // because a file handle has no owning process.
+                string capturePath = null;
+                string logDir = Path.Combine(daemonDirectory, "log");
+                try
+                {
+                    if (!Directory.Exists(logDir)) Directory.CreateDirectory(logDir);
+                    capturePath = Path.Combine(logDir,
+                        "web_" + DateTime.Now.ToString("yyyy-MM-dd-HH-mm_ss", CultureInfo.InvariantCulture)
+                        + "_tray.log");
+                }
+                catch
+                {
+                    capturePath = null;
+                }
+
+                Process child;
+                if (capturePath != null)
+                {
+                    // cmd /c ""node" "bin.js" web ... > "log" 2>&1"
+                    // The outer quotes keep the whole redirected command together.
+                    string inner = "\"" + si.FileName + "\" " + si.Arguments
+                                 + " > \"" + capturePath + "\" 2>&1";
+                    ProcessStartInfo csi = new ProcessStartInfo();
+                    csi.FileName = "cmd.exe";
+                    csi.Arguments = "/c \"" + inner + "\"";
+                    csi.WorkingDirectory = workDir;
+                    csi.WindowStyle = ProcessWindowStyle.Hidden;
+                    csi.UseShellExecute = false;
+                    csi.CreateNoWindow = true;
+                    if (!string.IsNullOrEmpty(dshHome))
+                    {
+                        csi.EnvironmentVariables["DSH_HOME"] = dshHome;
+                    }
+                    if (!string.IsNullOrEmpty(profileDir))
+                    {
+                        csi.EnvironmentVariables["DSH_PROFILE_DIR"] = profileDir;
+                    }
+                    child = Process.Start(csi);
+                }
+                else
+                {
+                    child = Process.Start(si);
+                }
+
                 if (child == null)
                 {
                     return "启动 dsh web 失败: 进程未能创建";
@@ -174,6 +227,15 @@ namespace DshLauncher.Tray
                 try { child.Dispose(); }
                 catch { }
 
+                // The pid above is cmd's, not node's, and the token only appears
+                // once node has been up for ~20s. Watch the capture file in the
+                // background and publish what it finds into token.json.
+                if (capturePath != null)
+                {
+                    try { StartTokenCaptureWatcher(daemonDirectory, port, capturePath); }
+                    catch { }
+                }
+
                 return "已启动 dsh web (端口 "
                     + port.ToString(CultureInfo.InvariantCulture)
                     + "，PID " + pid.ToString(CultureInfo.InvariantCulture) + ")";
@@ -182,6 +244,94 @@ namespace DshLauncher.Tray
             {
                 return "启动 dsh web 失败: " + ex.Message;
             }
+        }
+
+        // ---- token capture -------------------------------------------------
+
+        /// <summary>
+        /// Polls the captured dsh output for the readiness line and publishes the
+        /// token into token.json once it appears.
+        ///
+        /// Runs on a background thread because the line only shows up ~20s after
+        /// launch (measured), and the tray must not block while waiting. Gives up
+        /// after about two minutes: if the token has not appeared by then, dsh
+        /// either failed to start or this build stopped printing it.
+        ///
+        /// The pid recorded is resolved by asking who is listening on the port,
+        /// not the pid Process.Start returned - that one belongs to cmd.exe.
+        /// </summary>
+        private static void StartTokenCaptureWatcher(string installRoot, int port, string capturePath)
+        {
+            System.Threading.Thread t = new System.Threading.Thread(
+                delegate()
+                {
+                    try
+                    {
+                        for (int i = 0; i < 60; i++)
+                        {
+                            System.Threading.Thread.Sleep(2000);
+
+                            string token = TryReadTokenFromCapture(capturePath, port);
+                            if (token == null) continue;
+
+                            int nodePid = 0;
+                            try
+                            {
+                                List<int> pids = TcpListenerProbe.PidsListeningOn(port);
+                                if (pids != null && pids.Count > 0) nodePid = pids[0];
+                            }
+                            catch { }
+
+                            if (nodePid > 0)
+                            {
+                                TokenStore.TryWrite(installRoot, token, port, nodePid, "tray");
+                                return;
+                            }
+                            // Not listening yet: keep the token, try again next tick.
+                        }
+                    }
+                    catch
+                    {
+                    }
+                });
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        /// <summary>
+        /// Extracts the token from a captured log, but only when the advertised
+        /// port matches the port we started on.
+        /// </summary>
+        private static string TryReadTokenFromCapture(string path, int port)
+        {
+            string text;
+            try
+            {
+                using (FileStream s = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+                using (StreamReader r = new StreamReader(s))
+                {
+                    text = r.ReadToEnd();
+                }
+            }
+            catch
+            {
+                return null;
+            }
+
+            MatchCollection ms = Regex.Matches(text, @"dsh web:\s+(?<url>https?://\S+)");
+            for (int i = ms.Count - 1; i >= 0; i--)
+            {
+                string url = ms[i].Groups["url"].Value.TrimEnd('.', ',', ')');
+                Match pm = Regex.Match(url, @":(?<p>\d+)/");
+                if (pm.Success)
+                {
+                    int p;
+                    if (int.TryParse(pm.Groups["p"].Value, out p) && p != port) continue;
+                }
+                Match tm = Regex.Match(url, @"[?&]token=(?<t>[A-Za-z0-9_\-]+)");
+                if (tm.Success) return tm.Groups["t"].Value;
+            }
+            return null;
         }
 
         // ---- config reading ------------------------------------------------

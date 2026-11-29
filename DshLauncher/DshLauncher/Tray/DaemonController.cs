@@ -13,6 +13,7 @@ namespace DshLauncher.Tray
     using System;
     using System.Collections.Generic;
     using System.Diagnostics;
+    using System.Globalization;
     using System.IO;
     using System.Management;
     using System.Text.RegularExpressions;
@@ -68,16 +69,51 @@ namespace DshLauncher.Tray
         }
 
         /// <summary>
-        /// Opens the daemon web UI:
-        ///   - default browser when OPEN_MODE = browser
-        ///   - Edge PWA app window when OPEN_MODE = app and an app-id is configured
+        /// The token that provably belongs to the instance serving the configured
+        /// port right now, or null when there is none.
+        ///
+        /// token.json is the primary source (both the daemon and the tray publish
+        /// into it). The log scan is only a fallback for an instance started before
+        /// this build existed. Either way the answer is re-validated here, because
+        /// every source can hand back a token from an earlier process: the token is
+        /// per-process and dies with it.
+        /// </summary>
+        public string ResolveToken(TrayConfig cfg)
+        {
+            if (cfg == null) return null;
+
+            string fromFile = TokenStore.ResolveUsableToken(cfg.InstallRoot, cfg.WebPort);
+            if (fromFile != null) return fromFile;
+
+            return TokenStore.TryResolveFromLogs(cfg.LogDirectory, cfg.WebPort);
+        }
+
+        /// <summary>The URL carrying a usable token, or the bare URL when none is usable.</summary>
+        public string ResolveTokenUrl(TrayConfig cfg)
+        {
+            string token = ResolveToken(cfg);
+            return token == null ? cfg.WebUrl : BuildTokenUrl(cfg.WebPort, token);
+        }
+
+        public static string BuildTokenUrl(int port, string token)
+        {
+            return "http://127.0.0.1:" + port.ToString(CultureInfo.InvariantCulture)
+                 + "/?token=" + Uri.EscapeDataString(token);
+        }
+
+        /// <summary>
+        /// Opens the daemon web UI using the best URL available:
+        ///   - default browser mode: opens the authenticated URL when a token is
+        ///     usable (which also refreshes the session cookie), else the bare URL
+        ///   - Edge PWA mode: seeds the cookie first, then launches the app
         /// </summary>
         public string OpenWeb()
         {
             try
             {
                 TrayConfig cfg = _configProvider();
-                return OpenWebUrl(cfg, cfg.WebUrl, null);
+                string token = ResolveToken(cfg);
+                return OpenWebInternal(cfg, token);
             }
             catch (Exception ex)
             {
@@ -86,25 +122,17 @@ namespace DshLauncher.Tray
         }
 
         /// <summary>
-        /// Opens the web UI at a specific URL (normally the one carrying the
-        /// process token), honouring the configured open mode.
-        ///
-        /// Edge PWA mode cannot navigate to an arbitrary URL: the window is
-        /// addressed by --app-id. So there the token is not applicable and the
-        /// normal app launch is used, with a caller-supplied note explaining the
-        /// substitution - the alternative would be silently launching a surface
-        /// that ignores the requested URL.
+        /// Opens the web UI in the default browser, explicitly with the token when
+        /// one is usable. This is the "打开网页" entry shown under the PWA parent,
+        /// and the way to recover a profile whose cookie was cleared.
         /// </summary>
-        public string OpenWebUrl(TrayConfig cfg, string url, string pwaNote)
+        public string OpenWebInBrowser()
         {
             try
             {
-                if (cfg.OpenMode == "app" && !string.IsNullOrEmpty(cfg.EdgeAppId))
-                {
-                    string launched = OpenWebAsEdgeApp(cfg);
-                    return pwaNote == null ? launched : launched + "；" + pwaNote;
-                }
-
+                TrayConfig cfg = _configProvider();
+                string token = ResolveToken(cfg);
+                string url = token == null ? cfg.WebUrl : BuildTokenUrl(cfg.WebPort, token);
                 Process.Start(url);
                 return "已打开 " + url;
             }
@@ -112,6 +140,53 @@ namespace DshLauncher.Tray
             {
                 return "打开网页失败: " + ex.Message;
             }
+        }
+
+        private string OpenWebInternal(TrayConfig cfg, string token)
+        {
+            try
+            {
+                if (cfg.OpenMode == "app" && !string.IsNullOrEmpty(cfg.EdgeAppId))
+                {
+                    return OpenWebAsEdgeAppWithCookie(cfg, token);
+                }
+
+                string url = token == null ? cfg.WebUrl : BuildTokenUrl(cfg.WebPort, token);
+                Process.Start(url);
+                return "已打开 " + url;
+            }
+            catch (Exception ex)
+            {
+                return "打开网页失败: " + ex.Message;
+            }
+        }
+
+        /// <summary>
+        /// Launches the Edge PWA. When a token is available it is exchanged for a
+        /// session cookie FIRST: a PWA window cannot be pointed at an arbitrary URL
+        /// (measured - --app-url drops the query and the window opens blank with
+        /// "dsh web authentication required"), so the cookie has to already exist
+        /// in the shared Edge profile. With a cookie in place the plain --app-id
+        /// launch lands on the normal UI.
+        /// </summary>
+        private string OpenWebAsEdgeAppWithCookie(TrayConfig cfg, string token)
+        {
+            bool seeded = false;
+            if (token != null)
+            {
+                seeded = TokenStore.TrySeedCookie(cfg.WebPort, token);
+            }
+
+            string result = OpenWebAsEdgeApp(cfg);
+            if (token == null)
+            {
+                return result + "；未取到有效 token，若窗口空白请用「打开网页」重新登录";
+            }
+            if (!seeded)
+            {
+                return result + "；token 校验时连接失败，若窗口空白请用「打开网页」重新登录";
+            }
+            return result;
         }
 
         private string OpenWebAsEdgeApp(TrayConfig cfg)
@@ -356,6 +431,15 @@ namespace DshLauncher.Tray
                 {
                     message += "，" + failed + " 个失败（可能需要管理员权限）";
                 }
+
+                // The token died with the process, so the published record must go
+                // too: leaving it would advertise a credential that cannot work.
+                try
+                {
+                    TokenStore.TryDelete(ConfiguredInstallRoot());
+                }
+                catch { }
+
                 return message;
             }
             catch (Exception ex)
@@ -413,6 +497,21 @@ namespace DshLauncher.Tray
             catch
             {
                 return 0;
+            }
+        }
+
+        /// <summary>Installation root, used to locate token.json.</summary>
+        private string ConfiguredInstallRoot()
+        {
+            try
+            {
+                TrayConfig cfg = _configProvider();
+                if (cfg == null) return null;
+                return cfg.InstallRoot;
+            }
+            catch
+            {
+                return null;
             }
         }
 

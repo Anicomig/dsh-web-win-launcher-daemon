@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Get Token URL",
+    "description": "让本机工具直接取得当前 DSH Web 的带 token 地址，无需从终端复制。DshLauncher 托盘菜单的「复制 localhost/token」由它提供数据。"
+  }
+}

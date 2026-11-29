@@ -80,6 +80,10 @@ $runtimeDirs = @(
     @{ From = 'autostart'; To = 'autostart'; Skip = @() }
 )
 
+# ---- 随发布副本分发的 DSH 插件：整目录递归（插件目录本身很小，且有子目录）----
+# 用户拿到发布包后可以直接 `dsh plugin add "<解压目录>\plugins\dsh-local-bridge"`。
+$pluginDirs = @('plugins')
+
 # ---- 源码镜像：保持与开发目录相同的相对路径 ----
 $sourceDirs  = @('DshLauncher','ConfigHost','assets','tools')
 $sourceFiles = @(
@@ -188,6 +192,18 @@ try {
             Place -From $file.FullName -ToRel ($d.To + '\' + $file.Name) -Count ([ref]$n)
             Write-Host ("      {0}\{1}" -f $d.To, $file.Name) -ForegroundColor Green
         }
+    }
+
+    # DSH 插件：递归整目录（插件有 lib/ locale/ docs/ 子目录，不能只取一层）
+    foreach ($p in $pluginDirs) {
+        $srcDir = Join-Path $root $p
+        if (-not (Test-Path -LiteralPath $srcDir -PathType Container)) { continue }
+        $files = @(Get-ChildItem -LiteralPath $srcDir -Recurse -File -Force)
+        foreach ($file in $files) {
+            $rel = $file.FullName.Substring($srcDir.Length).TrimStart('\')
+            Place -From $file.FullName -ToRel ("{0}\{1}" -f $p, $rel) -Count ([ref]$n)
+        }
+        Write-Host ("      {0}\   （{1} 个文件）" -f $p, $files.Count) -ForegroundColor Green
     }
 
     Write-Host ''

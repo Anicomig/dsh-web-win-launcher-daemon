@@ -122,15 +122,23 @@ token 从哪来？见下一节。
 
 ### 安装
 
-仓库根不是 npm 包（这里还有 C# 托盘、配置窗口、脚本），插件在子目录，所以 spec 必须
-带 `#path:`：
+**最简单：复制下面这一行，粘到 插件 → 添加插件 的输入框，回车。**
+
+```
+github:Anicomig/dsh-web-win-launcher-daemon#path:/plugins/dsh-local-bridge
+```
+
+> 必须带 `#path:/plugins/dsh-local-bridge`。本仓库是多内容仓库（还有 C# 托盘、配置
+> 窗口、脚本），仓库根没有 `package.json`，只填仓库地址会失败。
+
+装完**完整重启 DSH 进程**（不是重载配置）。
+
+命令行等价写法：
 
 ```bash
 dsh plugin --profile web add \
   "github:Anicomig/dsh-web-win-launcher-daemon#path:/plugins/dsh-local-bridge"
 ```
-
-装完**完整重启 DSH 进程**（不是重载配置）。
 
 也可以从解压后的发布目录装本地包：
 

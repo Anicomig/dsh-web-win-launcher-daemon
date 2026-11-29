@@ -142,16 +142,24 @@ which runs *inside* the DSH process and mints a fresh URL on demand via
 
 ### Installing
 
-The repository root is not an npm package (it also holds the C# tray, the config
-window and the scripts), so the install spec must point at the subdirectory with
-`#path:`:
+**Easiest: copy the line below into Plugins → Add plugin and press enter.**
+
+```
+github:Anicomig/dsh-web-win-launcher-daemon#path:/plugins/dsh-local-bridge
+```
+
+> The `#path:/plugins/dsh-local-bridge` part is required. This is a multi-content
+> repository (C# tray, config window, scripts), so its root has no
+> `package.json`; the plain repository URL fails.
+
+Then **restart the DSH process fully** (not a config reload).
+
+The command-line equivalent:
 
 ```bash
 dsh plugin --profile web add \
   "github:Anicomig/dsh-web-win-launcher-daemon#path:/plugins/dsh-local-bridge"
 ```
-
-Then **restart the DSH process fully** (not a config reload).
 
 A local copy works too:
 

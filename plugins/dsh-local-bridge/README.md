@@ -85,7 +85,13 @@ DSH 进程上。威胁模型是「走失的本机工具与意外泄露」，不�
 
 ### 从本仓库安装（推荐）
 
-仓库根**不是** npm 包，插件在子目录，所以安装 spec 必须带 `#path:`：
+**GUI 最省事**：复制下面这一整行，粘到 **插件 → 添加插件** 的输入框，回车。
+
+```
+github:Anicomig/dsh-web-win-launcher-daemon#path:/plugins/dsh-local-bridge
+```
+
+命令行等价写法：
 
 ```bash
 dsh plugin --profile web add \

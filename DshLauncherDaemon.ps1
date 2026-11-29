@@ -7,7 +7,7 @@
 # Release version. Kept in step with DshLauncher\build.cmd's VERSION and the git
 # tag, so a log line is enough to tell which build produced it. PS2EXE also takes
 # this as -version at compile time; see README_DSH.md.
-$script:DAEMON_VERSION = '0.2.0'
+$script:DAEMON_VERSION = '0.3.0'
 
 # Resolve the application directory.
 #

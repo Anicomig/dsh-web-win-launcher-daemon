@@ -42,7 +42,7 @@
 
 ## 安装与首次使用
 
-1. **解压** `dsh-web-launcher-daemon-v0.2.0.zip` 到任意位置
+1. **解压** `dsh-web-launcher-daemon-v0.3.0.zip` 到任意位置
    （例如 `D:\tools\dsh-web-launcher-daemon`），避开需要管理员才能写入的目录。
 2. **双击 `Install.cmd`**，它会：
    - 校验守护进程、托盘、配置窗口三个二进制都在；
@@ -276,12 +276,12 @@ ConfigHost\DshConfigHost.exe --print-env         :: 打印解析出的安装根�
 
 ## 版本
 
-当前发布版：**v0.2.0**
+当前发布版：**v0.3.0**
 
 | 组件 | 版本 | 在哪看 |
 |---|---|---|
-| 托盘 `DshLauncher.exe` | 0.2.0.0 | 文件属性 → 详细信息 |
-| 守护进程 `DshLauncherDaemon.exe` | 0.2.0.0 | 文件属性，或启动日志第二行 `Version:` |
+| 托盘 `DshLauncher.exe` | 0.3.0.0 | 文件属性 → 详细信息 |
+| 守护进程 `DshLauncherDaemon.exe` | 0.3.0.0 | 文件属性，或启动日志第二行 `Version:` |
 | 插件 `dsh-get-token-url` | 0.2.0 | 插件页详情，或 `package.json` |
 
 三者独立演进：插件有它自己的仓库与版本线。

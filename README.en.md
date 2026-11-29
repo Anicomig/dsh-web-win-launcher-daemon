@@ -47,7 +47,7 @@ tray menu.
 
 ## Install & first run
 
-1. **Unzip** `dsh-web-launcher-daemon-v0.2.0.zip` anywhere you like
+1. **Unzip** `dsh-web-launcher-daemon-v0.3.0.zip` anywhere you like
    (e.g. `D:\tools\dsh-web-launcher-daemon`). Avoid paths that require admin
    rights to write to.
 2. **Double-click `Install.cmd`.** It will:
@@ -310,12 +310,12 @@ ConfigHost\DshConfigHost.exe --print-env         :: dump resolved install root, 
 
 ## Version
 
-Current release: **v0.2.0**
+Current release: **v0.3.0**
 
 | Component | Version | Where to look |
 |---|---|---|
-| Tray `DshLauncher.exe` | 0.2.0.0 | File properties → Details |
-| Daemon `DshLauncherDaemon.exe` | 0.2.0.0 | File properties, or the `Version:` line in its startup log |
+| Tray `DshLauncher.exe` | 0.3.0.0 | File properties → Details |
+| Daemon `DshLauncherDaemon.exe` | 0.3.0.0 | File properties, or the `Version:` line in its startup log |
 | Plugin `dsh-get-token-url` | 0.2.0 | Plugin details page, or `package.json` |
 
 The three version independently: the plugin has its own repository and its own

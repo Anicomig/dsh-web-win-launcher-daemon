@@ -89,7 +89,7 @@ namespace DshLauncher.Tray
         /// The authenticated URL for the instance serving the configured port, or
         /// null when none can be had.
         ///
-        /// Primary source is the in-process `dsh-local-bridge` plugin: it mints a
+        /// Primary source is the in-process `dsh-get-token-url` plugin: it mints a
         /// fresh URL from the running DSH process, so what comes back is by
         /// construction the current token - there is nothing to be stale.
         ///

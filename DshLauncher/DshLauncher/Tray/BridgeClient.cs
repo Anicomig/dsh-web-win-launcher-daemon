@@ -1,4 +1,4 @@
-// Tray\BridgeClient.cs - asks the in-process `dsh-local-bridge` plugin for the
+// Tray\BridgeClient.cs - asks the in-process `dsh-get-token-url` plugin for the
 // current authenticated Web URL.
 //
 // WHY THIS IS THE PRIMARY SOURCE

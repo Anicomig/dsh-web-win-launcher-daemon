@@ -115,7 +115,9 @@ $mustNotExist = @(
     'DshLauncher.lnk', 'autostart\LaunchDshLauncherDaemon.lnk', 'autostart\LaunchDshLauncher.lnk',
     'docs\superpowers', 'docs\ui-demos',
     'ConfigHost\src', 'ConfigHost\tests', 'ConfigHost\build.cmd', 'ConfigHost\README.md',
-    'ConfigHost\defaults.json', 'assets'
+    'ConfigHost\defaults.json', 'assets',
+    # 插件改名前的旧目录名，同步只增不删，所以要显式清掉
+    'plugins\dsh-local-bridge'
 )
 
 function Place {
@@ -143,6 +145,9 @@ try {
     Write-Host ("  源   ：{0}" -f $root) -ForegroundColor DarkGray
     Write-Host ("  目标 ：{0}" -f $Target) -ForegroundColor DarkGray
     if ($DryRun) { Write-Host '  *** DryRun：只列出将要做的事，不写不删 ***' -ForegroundColor Magenta }
+
+    # 插件 submodule 未初始化时目录为空 —— 记下来，在结果段报出来
+    $missingPlugins = $false
 
     Write-Host ''
     Write-Host '── [1/4] 清掉发布副本里不该存在的东西 ─────────────────' -ForegroundColor Cyan
@@ -195,10 +200,28 @@ try {
     }
 
     # DSH 插件：递归整目录（插件有 lib/ locale/ docs/ 子目录，不能只取一层）
+    # 同步前先清空目标目录：Place 是「只增不删」，上一版残留的文件（比如插件
+    # submodule 的 .git 指针）会一直赖着。
     foreach ($p in $pluginDirs) {
         $srcDir = Join-Path $root $p
         if (-not (Test-Path -LiteralPath $srcDir -PathType Container)) { continue }
-        $files = @(Get-ChildItem -LiteralPath $srcDir -Recurse -File -Force)
+        $dstDir = Join-Path $Target $p
+        if (Test-Path -LiteralPath $dstDir) {
+            if ($DryRun) { Write-Host ("      [DryRun] 清空 {0}\" -f $p) -ForegroundColor Magenta }
+            else { Remove-Item -LiteralPath $dstDir -Recurse -Force }
+        }
+        # 插件是独立仓库（submodule），工作区里有 .git —— 那是指针文件，不能进发布包
+        $files = @(Get-ChildItem -LiteralPath $srcDir -Recurse -File -Force |
+                   Where-Object { $_.FullName -notmatch '\\\.git(\\|$)' })
+        # 未初始化时目录是空的，发布包就会缺插件，
+        # 而插件是托盘取 token 的主要来源 —— 必须显式报出来，不能静默跳过。
+        if ($files.Count -eq 0) {
+            Write-Host ("      {0}\   ⚠ 空目录！" -f $p) -ForegroundColor Red
+            Write-Host '         该插件是 git submodule，未初始化时内容为空。' -ForegroundColor Yellow
+            Write-Host '         先执行： git submodule update --init --recursive' -ForegroundColor Yellow
+            $missingPlugins = $true
+            continue
+        }
         foreach ($file in $files) {
             $rel = $file.FullName.Substring($srcDir.Length).TrimStart('\')
             Place -From $file.FullName -ToRel ("{0}\{1}" -f $p, $rel) -Count ([ref]$n)
@@ -296,6 +319,13 @@ try {
     Write-Host '  刻意没同步（目标机器上自己生成）：' -ForegroundColor DarkGray
     Write-Host '    DshLauncherDaemon_Config.ps1   含机器/用户相关的绝对路径' -ForegroundColor DarkGray
     Write-Host '    ConfigHost\defaults.json       由 Install.cmd 从模板推导' -ForegroundColor DarkGray
+    if ($missingPlugins) {
+        Write-Host ''
+        Write-Host '  ⚠ 发布包缺少插件！' -ForegroundColor Red
+        Write-Host '    插件是 git submodule，未初始化时目录为空。' -ForegroundColor Yellow
+        Write-Host '    执行 git submodule update --init --recursive 后重新同步。' -ForegroundColor Yellow
+        Write-Host '    缺插件时托盘会回退到读日志，可能拿到过期 token。' -ForegroundColor Yellow
+    }
     Write-Host ''
     Write-Host '  到目标机器后在那个副本里跑一次 Install.cmd。' -ForegroundColor Gray
     Write-Host ''

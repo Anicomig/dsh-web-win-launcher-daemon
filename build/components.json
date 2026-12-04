@@ -1,0 +1,53 @@
+{
+  "version": "0.3.0",
+  "appId": "{D5A7E2C1-4B93-4F08-9E6D-3A1B7C5D8E24}",
+  "components": [
+    {
+      "id": "launcher",
+      "name": "启动托盘",
+      "source": "src/launcher",
+      "defaultSelected": true,
+      "runtime": [
+        "DshLauncher.exe",
+        "LaunchDshLauncher.lnk",
+        "LaunchDshLauncherDaemon.lnk",
+        "LaunchDshLauncherDaemon.vbs"
+      ]
+    },
+    {
+      "id": "confighost",
+      "name": "配置窗口",
+      "source": "src/confighost",
+      "defaultSelected": true,
+      "runtime": [
+        "DshConfigHost.exe",
+        "WebView2Loader.dll",
+        "D3DCompiler_47_cor3.dll",
+        "PenImc_cor3.dll",
+        "PresentationNative_cor3.dll",
+        "vcruntime140_cor3.dll",
+        "wpfgfx_cor3.dll",
+        "wwwroot/",
+        "default-config.ps1"
+      ]
+    },
+    {
+      "id": "daemon",
+      "name": "守护进程",
+      "source": "src/daemon",
+      "defaultSelected": true,
+      "runtime": [
+        "DshLauncherDaemon.exe"
+      ]
+    },
+    {
+      "id": "plugins",
+      "name": "DSH 插件",
+      "source": "plugins",
+      "defaultSelected": false,
+      "runtime": [
+        "dsh-get-token-url/"
+      ]
+    }
+  ]
+}

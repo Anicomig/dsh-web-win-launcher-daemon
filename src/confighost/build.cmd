@@ -13,6 +13,16 @@ if "%ROOT:~-1%"=="\" set ROOT=%ROOT:~0,-1%
 
 set PROJ=ConfigHost.csproj
 
+rem Version has a single source of truth: build\components.json. Two levels up is
+rem the repo root (this file lives in <repo>\src\confighost).
+set MANIFEST=%ROOT%\..\..\build\components.json
+set VERSION=
+for /f "usebackq delims=" %%v in (`powershell -NoProfile -Command "(Get-Content -Raw '%MANIFEST%' | ConvertFrom-Json).version"`) do set VERSION=%%v
+if "%VERSION%"=="" (
+  echo BUILD FAILED - cannot read version from "%MANIFEST%" 1>&2
+  exit /b 1
+)
+
 rem PUB  = publish intermediate directory. NOT the dev tree: dotnet publish -o
 rem        would drop deps.json / runtimes\ there.
 rem DEST = final staging directory (the dev tree). Keep the two separate, or the
@@ -36,8 +46,10 @@ del /q "*.xml"                                2>nul
 rmdir /s /q "runtimes"                        2>nul
 
 echo [2/4] dotnet publish (self-contained, single file, compressed) ...
+echo       version: %VERSION%
 dotnet publish "%PROJ%" -c Release -r win-x64 --self-contained true ^
   /p:PublishSingleFile=true /p:EnableCompressionInSingleFile=true ^
+  /p:Version=%VERSION% ^
   /p:DebugType=none /p:DebugSymbols=false ^
   -o "%PUB%"
 if errorlevel 1 goto :fail

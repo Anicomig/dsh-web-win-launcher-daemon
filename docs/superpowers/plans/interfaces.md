@@ -367,7 +367,88 @@
 
 ### T3 记录（组件清单与发行组装器）
 
-_（待填写）_
+状态：完成
+提交：见本任务实现提交与记录提交（哈希在报告里给出；记录本身随下一个 docs 提交入库）
+
+#### 与主表一致的部分
+- `build/components.json`：`version` `0.3.0`、`appId` `{D5A7E2C1-4B93-4F08-9E6D-3A1B7C5D8E24}`、4 个组件
+  （`launcher` `confighost` `daemon` `plugins`）、字段名 `defaultSelected`（**不是** `optional`）、
+  `runtime` 数组内容与 §1.4 **逐字一致**（含 confighost 的 **6 个** dll + `wwwroot/` + `default-config.ps1`）：一致
+- `build/Build-Release.ps1` 三个开关 `-Out <dir>`（默认 `dist\release`）、`-Version <v>`（默认取清单）、
+  `-SkipPlugins`：一致
+- 产物：发行树 `launcher\` `confighost\` `daemon\` `log\`（`-SkipPlugins` 时无 `plugins\`）
+  + `<Out>\..\release-meta\version.txt` + `<Out>\..\release-meta\tray-build.cmd`：一致
+- 硬约束「发行树不得含 `data\` / `scripts\` / `autostart\`」：一致，且脚本结尾会**主动校验**，
+  发现即 `exit 1`（不是只靠测试）
+- 版本注入：daemon 的 `$script:DAEMON_VERSION` 注入到**发行树副本**（源码树逐字节不动，已测）；
+  托盘 `set VERSION=` 注入到 `release-meta\tray-build.cmd` 的 4 段形式 `0.3.0.0`：一致
+- `src/confighost/build.cmd` 从 manifest 读 `version` 并加 `/p:Version=%VERSION%`：一致
+  （实测 exe 的 `FileVersion=0.3.0.0`，字节数 62350217 → 62350225）
+- `uninstall.exe` 的判据式处理：`src\uninstaller` 不存在 → 写 `uninstall.exe.placeholder`：一致
+
+#### 与主表不一致的部分（必须逐条列出）
+- 无签名级不一致。**§1.3 T2 行的「7 个 dll」仍是笔误**（T2 已记录、§1.4 是对的），本任务按 6 个实现并加断言锁住。
+- **对计划正文的 4 处偏离**（不是对主表的偏离）：
+  1. **`version.txt` / `tray-build.cmd` 落在 `<Out>` 的兄弟目录，而不是固定 `dist\release-meta\`**。
+     计划代码写 `Join-Path $out '..\release-meta\version.txt'`（测试也是），所以实现用
+     `<Parent of Out>\release-meta`。默认 `-Out dist\release` 时正好是 `dist\release-meta\`（与主表一致）；
+     但测试若把 `-Out` 指向 `%TEMP%\<guid>`，`release-meta` 会落到**共享的 `%TEMP%\release-meta`**，
+     既污染全局目录、`finally` 也清不掉。测试改为 `<tmp>\release` + `<tmp>\v2\release` 两级，
+     让两棵树的 meta 各自隔离在 `<tmp>\release-meta` 与 `<tmp>\v2\release-meta`。
+     **建议主表/计划写明「release-meta 是 Out 的兄弟目录」**，别让下游以为是硬编码路径。
+  2. **`daemon` 组件多复制了一个 `daemon\DshLauncherDaemon.ps1`**（清单 `runtime` 只有 exe）。
+     原因：exe 是 ps2exe 编译产物，**事后无法改内嵌版本字符串**，而计划要求「daemon 的版本注入写到发行树副本」。
+     所以脚本额外把注入了版本号的 `.ps1` 放到 `<Out>\daemon\`（UTF-8 带 BOM），并保留 exe。
+     若源码版本 ≠ 清单版本，脚本打印 WARN 指出「exe 内嵌的是旧版本，要更新请重跑 build.cmd」——
+     这是本任务不重编译带来的**真实缺口**，需 lead 知悉。
+  3. **计划 Step 4 第 3 条（ConfigHost 版本注入）的措辞有歧义**：「版本注入留给 build.cmd」是对的，
+     但计划没说清 `Build-Release.ps1` 是否要校验 dev 树 exe 的版本。实现**不校验**（读 exe 版本资源不可靠且昂贵），
+     只在 `src\confighost\build.cmd` 里注入。B3 若需要「发行树里 exe 版本 == 清单版本」的强保证，
+     必须在 Build-Release 前重编译。
+  4. **`Build-Release.ps1` 多了两个计划未要求的守卫**：(a) `-Out` 安全闸，拒绝仓库根 / 仓库祖先 / 源码目录
+     （脚本会整个 `Remove-Item -Recurse` 目标目录，没有这层闸一条手误命令就能删掉源码）；
+     (b) 复制后对所有 `*.exe` 重打 `icacls /setintegritylevel Medium`（§0.7，复制可能丢标签）。
+
+#### 主表未覆盖但下游可能需要知道的
+- **`Build-Release.ps1` 不重编译任何组件**。它只从 `dist\dev-install\` 取产物，所以**必须先跑三条 `build.cmd`**。
+  缺产物时脚本 `exit 1` 并指出该跑哪条链（`缺少运行物 confighost\DshConfigHost.exe —— 请先跑 src\confighost\build.cmd`）。
+- **`release-meta` 的语义 = `Split-Path -Parent $Out` 下的 `release-meta\`**。B3 的 `.iss` 生成器应这么算，
+  不要硬编码 `dist\release-meta`。
+- **launcher 的两个 `.lnk` 目前不存在**（源码树里本来就没有，安装时由 `Install.ps1` 生成）。
+  `Build-Release.ps1` 对它们只打 `WARN ... 安装时生成，源码树里没有，本次组装跳过（非错误）`，
+  **不失败、也不产出**。所以**发行树的 `launcher\` 目前只有 exe + vbs，没有 `.lnk`** ——
+  B3 的 `.iss` 若把 `.lnk` 列进 `[Files]` 会找不到源。**A6 必须自己负责 `.lnk` 的生成**（安装时建，而不是打包时）。
+- **`plugins` 组件的来源是 `plugins\`（仓库根），不是 `dist\dev-install\`**。submodule 为空时
+  （本 worktree 现状）WARN 并跳过，**不建空的 `plugins\` 目录**；`-SkipPlugins` 同样不建。
+  下游别假设 `plugins\` 一定存在。
+- **`-Version` 只影响 3 个可注入点**：`version.txt`、`tray-build.cmd` 的 `set VERSION=`、发行树的 daemon `.ps1` 副本。
+  它**改不了**已编译的 exe（daemon/托盘/ConfigHost 的内嵌版本仍是 dev 树里那次编译的）。
+- **测试 `BuildRelease.Tests.ps1` 会先跑三条 `build.cmd`**（计划如此，约 10–60s，取决于 dotnet 增量状态）。
+  它共 68 条断言，含：清单结构 22 条、发行树结构 10 条、`data\`/`scripts\`/`autostart\` 三条反向断言、
+  `uninstall.exe.placeholder` 判据、`version.txt`/`tray-build.cmd` 注入、`.cmd` 纯 ASCII、
+  **版本注入不改源码树**（用 `-Version 9.9.9` 组装第二棵树后回查源码仍是 `0.3.0`）。
+- `build/Build-Release.ps1` 与 `scripts/tests/BuildRelease.Tests.ps1` 均为 **UTF-8 带 BOM + CRLF**（§0.1）。
+  首次写文件时漏了 BOM，`powershell -Command ". <ps1>"` 直接 **ParseException + 0 断言 + exit 0**
+  —— 又一次「假绿」，与 §0.5 同类。**任何新建 `.ps1` 都要先转 BOM 再跑红/绿**。
+
+#### 验证证据（实际跑过的命令与输出）
+- 红阶段（临时把 `build\Build-Release.ps1` 改名为 `.bak`）
+  `powershell -NoProfile -ExecutionPolicy Bypass -Command ". .\scripts\tests\TestFramework.ps1; . .\scripts\tests\BuildRelease.Tests.ps1; Write-Host (...); if($script:Failures.Count){exit 1}"`
+  → `FAIL  build\Build-Release.ps1 必须存在`，`Assertions=1 Failures=1`，**退出码 1**（真红，不是异常中止）
+- 绿阶段 同一条命令 → **`Assertions=68 Failures=0`，退出码 0**（含三条 build.cmd 重编译，约 10s）
+- T1/T2 回归 `Toolchain.Tests.ps1` + `Layout.Tests.ps1` → `Assertions=30 Failures=0`，退出码 0
+- 手工组装 `powershell -File build\Build-Release.ps1 -Out <temp> -SkipPlugins` → **退出码 0**，
+  树顶层：`confighost`(10 files) / `daemon`(2) / `launcher`(2) / `log`(0) / `uninstall.exe.placeholder`
+- 三条反向断言 `Test-Path <temp>\data|scripts|autostart` → 全 **False**
+- `release-meta\version.txt` → `0.3.0`（7 字节）；`Select-String tray-build.cmd -Pattern 'VERSION='` → `39: set VERSION=0.3.0.0`（唯一一行）
+- `-SkipPlugins` 时不建 `plugins\`（`Test-Path` False）；不加 `-SkipPlugins`（submodule 空）→
+  `WARN plugins\dsh-get-token-url/: 不存在或为空（submodule 未初始化），跳过`，退出码 0，仍不建 `plugins\`
+- 安全闸：`-Out .` → `ERROR: 发行树不能是仓库根`，退出码 1；`-Out src` → `ERROR: 发行树不能是仓库里的源码目录`，退出码 1
+- `-Version 1.2.3` → `version.txt=1.2.3`、`tray-build.cmd` `set VERSION=1.2.3.0`，
+  并 WARN `daemon exe 内嵌的是源码版本 0.3.0，与清单版本 1.2.3 不同`；源码树回查仍是 `'0.3.0'` / `0.3.0.0`
+- `src\confighost\build.cmd` 改动后重建 → **退出码 0**，`version: 0.3.0`，
+  `dist\dev-install\confighost\DshConfigHost.exe` 存在（62350225 字节），`FileVersion=0.3.0.0`
+- `src\confighost\build.cmd` 纯 ASCII 校验 → high-bytes=0，bare-LF=0
 
 ---
 

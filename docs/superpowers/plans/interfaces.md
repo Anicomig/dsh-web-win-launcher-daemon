@@ -239,7 +239,106 @@
 
 ### T2 记录（目录归位与三条构建链）
 
-_（待填写）_
+状态：完成
+提交：`95e4608` refactor: flatten source tree into src/{launcher,confighost,daemon,tools}
+　　　（T2 记录本身随下一个 docs 提交入库，与 T1 记录同一约定）
+
+#### 与主表一致的部分
+- `src/launcher/build.cmd` 产出 `dist\dev-install\launcher\DshLauncher.exe`：一致
+- `src/confighost/build.cmd` 产出 `dist\dev-install\confighost\`（exe + 6 dll + `wwwroot\` + `default-config.ps1`）：一致
+- `src/daemon/build.cmd` 产出 `dist\dev-install\daemon\DshLauncherDaemon.exe`，带 `-noError`、编译后检查产物存在性：一致
+- 三个 `build.cmd` 均接受可选 `-Out <dir>`（默认 `..\..\dist\dev-install\<component>`）：一致
+- 目录归位（`src/{launcher,confighost,daemon,tools,shared}` + `scripts\*.cmd`）：与「文件结构 → 移动」表逐条一致
+
+#### 与主表不一致的部分（必须逐条列出）
+- **⚠️ 主表冲突：§1.3 T2 行「exe + **7** dll」—— 主表说 7，实际是 **6** —— 建议改成 6。**
+  实测 `dist\dev-install\confighost\` 的 DLL 恰好 6 个：`WebView2Loader.dll` `D3DCompiler_47_cor3.dll`
+  `PenImc_cor3.dll` `PresentationNative_cor3.dll` `vcruntime140_cor3.dll` `wpfgfx_cor3.dll`。
+  §1.4 `components.json` 的 `runtime` 数组自己列的也正好是这 6 个 —— **§1.3 与 §1.4 互相矛盾，§1.4 是对的**。
+  该数量在 T2 之前就是 6（旧 `ConfigHost/build.cmd` 只 `copy` 这 6 个），本任务未改变。
+
+#### 对计划正文的偏离（不是对主表的偏离）
+1. **`ConfigHost.csproj` 必须额外加 `<Compile Remove="tests\**" />`（计划 Step 10 第 1 条漏了）**。
+   拍平后 `tests\` 成了 csproj 的**子目录**，SDK 默认 `**\*.cs` glob 会把 xUnit 测试文件
+   （`ConfigEditorTests.cs` / `FolderTargetTests.cs`）编进宿主 exe，`dotnet publish` 直接失败：
+   `error CS0246: 未能找到类型或命名空间名"Fact"`。除计划要求的 `None/Content Remove="wwwroot\**"`
+   之外，还必须 `<Compile Remove="tests\**" />` + `<None Remove="tests\**" />`。
+2. **`src/confighost/build.cmd` 的 `PUB` 值必须变**。计划 Step 6 说「`:11` 的 `set OUT=src\bin\Release\publish`
+   改名为 `set PUB=...`（**值不变**）」—— 值不能不变：csproj 已从 `ConfigHost\src\` 拍平到
+   `src\confighost\`，`src\bin\...` 会指向不存在的 `src\confighost\src\bin\...`。
+   实际用 `set PUB=bin\Release\publish`（相对 `src\confighost\`）。`DEST` 按计划为
+   `%ROOT%\..\..\dist\dev-install\confighost`，两者**确实是分开的两个变量**（`copy X X` 未出现）。
+3. **`-Out` 在计划的 Step 4/6/7 代码里根本没实现**（主表 §1.3 要求）。三处我都补上了
+   `if /i "%~1"=="-Out" if not "%~2"=="" set OUT=%~2`（confighost 是 `set DEST=%~2`）。
+   实测三条链 `-Out <临时目录>` 均 rc=0 且产物存在。
+4. **`git mv DshLauncher/DshLauncher.json` 失败**（`bad source`）—— 该文件从未入库，与计划 Step 3
+   的括注一致。未搬，工作区里也不存在。
+5. **`.cmd` 行尾统一 CRLF**：新建的两个 `.cmd` 初写成 LF，已改回 CRLF（仓库既有 `.cmd` 全是 CRLF）。
+6. **`Layout.Tests.ps1` 的 ASCII 循环加了 `Test-Path` 守卫**（计划正文的版本没有）。
+   按计划逐字执行时，`[System.IO.File]::ReadAllBytes` 对不存在的文件抛异常，
+   **中止循环且不记录失败** → 4 条 ASCII 断言在红阶段静默丢失（正是 §0.5 那条陷阱）。
+   加守卫后红阶段 30 条断言 30 条失败（而非 26/26）。
+7. **Step 13 的 `powershell -File <exe>` 无法照做**：`-File` 只接受 `.ps1`（计划自己在 Step 7 的
+   注释里也写了）。改为直接 `& <exe>` 起进程验证：进程能起来、无 MessageBox 挂起。
+   本机该 exe 与 T2 之前的旧编译产物**同样以退出码 1 结束**（缺配置文件），属既有行为，非回归。
+
+#### 主表未覆盖但下游可能需要知道的
+- **`src/confighost/tests\` 是 `ConfigHost.csproj` 的子目录** —— T3 的发行组装、T9 的 ConfigHost 改造
+  若再动 `ConfigHost.csproj` 的 ItemGroup，**务必保留 `<Compile Remove="tests\**" />`**，否则 publish 必挂。
+- `src/confighost/build.cmd` 的中间产物目录是 `src\confighost\bin\Release\publish`（`PUB`），
+  **不是** dev 树；dev 树只放 exe + 6 dll + `wwwroot\` + `default-config.ps1`。
+  `deps.json` / `runtimeconfig.json` / `runtimes\` **不会**进 dev 树（已验证）。
+- `wwwroot` 会被 `dotnet publish` 打进**单文件 exe**，所以 `publish\wwwroot\` 可能是空目录；
+  但 `build.cmd` 仍用 `xcopy` 从源码树 staging 到 dev 树（`HostWindow.cs:92` 按
+  `AppContext.BaseDirectory` 找 `wwwroot\`）。**dev 树必须有 `wwwroot\index.html`**，已验证存在。
+- `.gitignore` 本任务**未改动**（T1 已备好）：`dist/` 覆盖 `dist\dev-install\`，
+  `bin/`/`obj/` 覆盖 `src/confighost/bin|obj`。`git ls-files -i -c --exclude-standard` 为空。
+  遗留：`src/launcher/dist/` 这条 T1 加的规则现在已无人写入（旧 build.cmd 的 `%ROOT%\dist`），
+  留着无害，T3 可删。
+- 根目录 `同步到发布版.cmd` **未动**：它指向 `scripts\Sync-Release.ps1`，`Sync-Release.ps1` 仍在
+  `scripts\`，路径依然正确。
+- 4 个 `.cmd` 现在用 `%~dp0<Name>.ps1` 定位同级脚本（`Install.cmd`→`Install.ps1` 等）。
+- `src/launcher/LaunchDshLauncherDaemon.vbs` 现在指 `..\daemon\DshLauncherDaemon.exe`。
+
+#### 验证证据（实际跑过的命令与输出）
+- 红阶段 `powershell -NoProfile -ExecutionPolicy Bypass -Command ". .\scripts\tests\TestFramework.ps1; . .\scripts\tests\Layout.Tests.ps1; if($script:Failures.Count){exit 1}"`
+  → `Assertions=26 Failures=26`，**退出码 1**（加守卫前 26/26；守卫后含 4 条 ASCII 断言共 30 条）
+- 绿阶段 同一条命令 → `Assertions=30 Failures=0`，**退出码 0**
+- `T1 回归` `Toolchain.Tests.ps1` → `Assertions=5 Failures=0`，退出码 0
+- 三条链（清空 `dist\dev-install` + `src\confighost\bin|obj` 后从零构建）：
+  - `cd src\launcher && build.cmd` → **EXIT=0**，`Built ...\dist\dev-install\launcher\DshLauncher.exe`
+  - `cd src\confighost && build.cmd` → **EXIT=0**，`exe bytes: 62350217`
+  - `cd src\daemon && build.cmd` → **EXIT=0**，`Output file ...\dist\dev-install\daemon\DshLauncherDaemon.exe written`
+- 产物存在性（逐条 `Test-Path`）：5/5 全 OK
+  - `dist\dev-install\launcher\DshLauncher.exe`（110592）
+  - `dist\dev-install\confighost\DshConfigHost.exe`（62350217）+ `wwwroot\index.html`（8687）+ `default-config.ps1`（3514）
+  - `dist\dev-install\daemon\DshLauncherDaemon.exe`（51712）
+  - 6 个 DLL 全 OK
+- `node --test src/tools/test-page-logic.mjs` → `tests 16 / pass 16 / fail 0`，**退出码 0**
+- `dotnet test src/confighost/tests/ConfigHost.Tests.csproj` → **在本 worktree 内中止**，
+  testhost 报 `System.ComponentModel.Win32Exception (5): 拒绝访问`（`SetParentProcessExitCallback`）。
+  **非代码问题、非本任务回归**，已定位到环境：worktree 整棵路径继承
+  `Mandatory Label\Low Mandatory Level`（来自 `F:\Users\Anicomig\Documents\projectForDP`），
+  低完整性进程无权打开其高完整性父进程句柄。证据：
+  - `icacls` 沿路径上溯：`...\refactor-layout`、`worktrees`、`.agents`、`DshWebLauncherDaemon`、
+    `projectForDP` 全是 `Mandatory Label\Low Mandatory Level`；`F:\Users\Anicomig\Documents` 及以上无此标签。
+  - 把**同一份代码**复制到 `%TEMP%`（C: 盘、无 Low 标签）→ `已通过! 失败: 0，通过: 19`，退出码 0。
+  - 把 **T2 之前的 HEAD 原版 `ConfigHost`** 解包到 worktree 内跑 → **同样中止**（证明与我的改动无关）。
+  - worktree 内 `testhost.exe` 标签 = Low；TEMP 副本的 `testhost.exe` = 无标签（Medium）。
+  - 建议 lead 在验收时用 `dotnet test` 于 Medium 完整性路径，或对 `dist`/`bin` 产物执行
+    `icacls <path> /setintegritylevel Medium`（本会话 `icacls` 写操作被自动审查拒绝，未能就地修复）。
+- 纯 ASCII 校验：仓库内 8 个 `.cmd` 全部 `high-bytes=0`
+- 行尾校验：新建/改动的 `.cmd` 全部 CRLF、bare-LF=0
+- `Select-String -Path src\launcher\build.cmd -Pattern 'dist'` → 仅 2 行：
+  `L13: rem Output directory: default <repo>\dist\dev-install\launcher.` 与
+  `L15: set OUT=%REPO%\dist\dev-install\launcher`；`%ROOT%\dist` **无匹配**
+- 陈旧路径扫描（`DshLauncher\DshLauncher\` / `ConfigHost\src\` / `ConfigHost\wwwroot` /
+  `ConfigHost\tests` / `tools\test-page-logic` / `%ROOT%\dist`）→ 全为 none
+- `git check-ignore`：`dist\dev-install\**` ← `.gitignore:69 dist/`；
+  `src\confighost\bin|obj\**` ← `.gitignore:17 bin/`、`:18 obj/`
+- `git ls-files -i -c --exclude-standard` → 空
+- `-Out` 覆盖验证：三条链各 `-Out <临时目录>` → 均 rc=0 且目标 exe 存在
+- `git log --oneline -3`（T2 提交后）→ 见提交字段
 
 ---
 

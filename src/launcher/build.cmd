@@ -4,10 +4,16 @@ set CSC=C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe
 rem %~dp0 ends with backslash, so strip it for cleaner joins
 set ROOT=%~dp0
 if "%ROOT:~-1%"=="\" set ROOT=%ROOT:~0,-1%
-rem one level up is the project root
-set ICO=%ROOT%\..\assets\DshLauncher.ico
-set ICO_LIGHT=%ROOT%\..\assets\DshLauncher_light.ico
-set PROJDIR=%ROOT%\DshLauncher
+rem this script lives in <repo>\src\launcher, so two levels up is the repo root
+set REPO=%ROOT%\..\..
+set ICO=%REPO%\assets\DshLauncher.ico
+set ICO_LIGHT=%REPO%\assets\DshLauncher_light.ico
+set PROJDIR=%ROOT%
+
+rem Output directory: default <repo>\dist\dev-install\launcher.
+rem Optional override: build.cmd -Out <dir>
+set OUT=%REPO%\dist\dev-install\launcher
+if /i "%~1"=="-Out" if not "%~2"=="" set OUT=%~2
 
 rem --- pre-flight ---
 if not exist "%ICO%" (
@@ -23,7 +29,7 @@ if not exist "%CSC%" (
   exit /b 3
 )
 
-if not exist "%ROOT%\dist" mkdir "%ROOT%\dist"
+if not exist "%OUT%" mkdir "%OUT%"
 
 rem --- version ---
 rem One place for the number, so file properties, the daemon banner and the
@@ -40,7 +46,7 @@ for /f "tokens=1-4 delims=." %%a in ("%VERSION%") do (
 rem Generate the version resource. csc has no /version flag for a winexe, so the
 rem assembly attributes go in a generated source file instead - the same thing
 rem AssemblyInfo.cs would do, without adding a file the build has to keep in sync.
-> "%ROOT%\dist\VersionInfo.cs" (
+> "%OUT%\VersionInfo.cs" (
   echo using System.Reflection;
   echo [assembly: AssemblyTitle^("DSH Web Launcher Daemon Tray"^)]
   echo [assembly: AssemblyDescription^("Tray for the DSH Web Launcher Daemon"^)]
@@ -62,7 +68,7 @@ rem visible whichever theme the user runs.
   /reference:System.Windows.Forms.dll ^
   /reference:System.Management.dll ^
   /define:TRACE ^
-  /out:"%ROOT%\dist\DshLauncher.exe" ^
+  /out:"%OUT%\DshLauncher.exe" ^
   "%PROJDIR%\Program.cs" ^
   "%PROJDIR%\Tray\NotifyIconHost.cs" ^
   "%PROJDIR%\Tray\ContextMenuBuilder.cs" ^
@@ -76,7 +82,7 @@ rem visible whichever theme the user runs.
   "%PROJDIR%\Tray\WebTokenReader.cs" ^
   "%PROJDIR%\Tray\BridgeClient.cs" ^
   "%PROJDIR%\Properties\Resources.Designer.cs" ^
-  "%ROOT%\dist\VersionInfo.cs" ^
+  "%OUT%\VersionInfo.cs" ^
   /win32icon:"%ICO%" ^
   /resource:"%ICO%",DshLauncher.Properties.Resources.dshLauncherIcon ^
   /resource:"%ICO_LIGHT%",DshLauncher.Properties.Resources.dshLauncherIconLight
@@ -95,7 +101,7 @@ rem Explorer's tray window. .NET's NotifyIcon.Visible=true swallows that failure
 rem so the app appears healthy while never showing an icon.
 rem Setting the label to Medium restores normal behaviour. Without this step the
 rem tray icon silently disappears whenever the build ran from a sandboxed shell.
-icacls "%ROOT%\dist\DshLauncher.exe" /setintegritylevel Medium >nul 2>&1
+icacls "%OUT%\DshLauncher.exe" /setintegritylevel Medium >nul 2>&1
 
-echo Built %ROOT%\dist\DshLauncher.exe
+echo Built %OUT%\DshLauncher.exe
 endlocal

@@ -18,18 +18,18 @@ rem
 rem  Afterwards it runs the full data check again and reports what is left.
 rem  No admin rights required.
 rem
-rem  Wrapper only; logic lives in scripts\Fixed.ps1.
+rem  Wrapper only; logic lives in Fixed.ps1 (next to this file).
 rem  Pure ASCII on purpose (batch files are parsed with the console code page).
 rem ---------------------------------------------------------------------------
 
 setlocal
 
-set "PS1=%~dp0scripts\Fixed.ps1"
+set "PS1=%~dp0Fixed.ps1"
 
 if not exist "%PS1%" (
     echo.
     echo [ERROR] Not found: "%PS1%"
-    echo         Make sure the scripts folder sits next to this .cmd file.
+    echo         Make sure Fixed.ps1 sits next to this .cmd file.
     echo.
     set "RC=1"
     goto :done

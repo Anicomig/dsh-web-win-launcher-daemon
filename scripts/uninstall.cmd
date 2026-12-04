@@ -19,18 +19,18 @@ rem        then it would be pointless.
 rem
 rem  No admin rights required. Never deletes anything without you saying yes.
 rem
-rem  Wrapper only; logic lives in scripts\Uninstall.ps1.
+rem  Wrapper only; logic lives in Uninstall.ps1 (next to this file).
 rem  Pure ASCII on purpose (batch files are parsed with the console code page).
 rem ---------------------------------------------------------------------------
 
 setlocal
 
-set "PS1=%~dp0scripts\Uninstall.ps1"
+set "PS1=%~dp0Uninstall.ps1"
 
 if not exist "%PS1%" (
     echo.
     echo [ERROR] Not found: "%PS1%"
-    echo         Make sure the scripts folder sits next to this .cmd file.
+    echo         Make sure Uninstall.ps1 sits next to this .cmd file.
     echo.
     set "RC=1"
     goto :done

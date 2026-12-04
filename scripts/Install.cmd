@@ -24,19 +24,19 @@ rem
 rem  It does NOT register any protocol, does NOT write the registry and does
 rem  NOT request admin rights.
 rem
-rem  This .cmd is only a wrapper; the real logic lives in scripts\Install.ps1.
+rem  This .cmd is only a wrapper; the real logic lives in Install.ps1.
 rem  Kept pure ASCII on purpose: a batch file is parsed using the console code
 rem  page, so non-ASCII here would depend on the machine's locale.
 rem ---------------------------------------------------------------------------
 
 setlocal
 
-set "PS1=%~dp0scripts\Install.ps1"
+set "PS1=%~dp0Install.ps1"
 
 if not exist "%PS1%" (
     echo.
     echo [ERROR] Not found: "%PS1%"
-    echo         Make sure the scripts folder sits next to this .cmd file.
+    echo         Make sure Install.ps1 sits next to this .cmd file.
     echo.
     set "RC=1"
     goto :done

@@ -1,6 +1,6 @@
-﻿Microsoft Visual Studio Solution File, Format Version 12.00
+Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio 2012
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DshLauncher", "DshLauncher\DshLauncher.csproj", "{6F1A0E2E-5A2C-4E14-9B81-1C2B5C1F0001}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "DshLauncher", "DshLauncher.csproj", "{6F1A0E2E-5A2C-4E14-9B81-1C2B5C1F0001}"
 EndProject
 Global
     GlobalSection(SolutionConfigurationPlatforms) = preSolution

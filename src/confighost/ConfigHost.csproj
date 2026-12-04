@@ -31,6 +31,22 @@
     <Compile Include="$(MSBuildProjectDirectory)*.cs" />
   </ItemGroup>
   <ItemGroup>
-    <Content Include="..\wwwroot\**" LinkBase="wwwroot" CopyToOutputDirectory="PreserveNewest" />
+    <!--
+      tests\ is now a subdirectory of this project, so the SDK's default **\*.cs
+      glob would compile the xUnit test files into the host exe (CS0246: Fact /
+      Theory not found). Keep the test project's sources out of the host build.
+    -->
+    <Compile Remove="tests\**" />
+    <None Remove="tests\**" />
+  </ItemGroup>
+  <ItemGroup>
+    <!--
+      wwwroot is now a sibling of this csproj. Remove it from the default globs
+      first, otherwise every page asset is picked up twice (once as None, once as
+      Content) and the publish output carries duplicates.
+    -->
+    <None Remove="wwwroot\**" />
+    <Content Remove="wwwroot\**" />
+    <Content Include="wwwroot\**" LinkBase="wwwroot" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

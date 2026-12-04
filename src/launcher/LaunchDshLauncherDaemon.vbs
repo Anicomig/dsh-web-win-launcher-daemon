@@ -1,5 +1,5 @@
 ' LaunchDshLauncherDaemon.vbs - silent autostart for the DSH daemon.
-' Resides in <project>\autostart\ and targets ..\DshLauncherDaemon.exe.
+' Resides in <install>\launcher\ and targets ..\daemon\DshLauncherDaemon.exe.
 ' Silent on success AND failure - no console, no dialogs.
 Option Explicit
 Dim shell, fso, scriptDir, exePath
@@ -8,7 +8,7 @@ Set shell = CreateObject("WScript.Shell")
 Set fso   = CreateObject("Scripting.FileSystemObject")
 
 scriptDir = fso.GetParentFolderName(WScript.ScriptFullName)
-exePath   = fso.BuildPath(scriptDir, "..\DshLauncherDaemon.exe")
+exePath   = fso.BuildPath(scriptDir, "..\daemon\DshLauncherDaemon.exe")
 
 If Not fso.FileExists(exePath) Then
     ' Silent failure - no popup.

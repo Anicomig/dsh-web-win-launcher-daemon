@@ -5,15 +5,15 @@
  * app.js 里有一条分界标记把纯逻辑和碰 DOM 的代码隔开，所以这里可以直接
  * 加载前半段 —— 不需要任何"正则剥离"的脆弱夹具。
  *
- * 跑法：node --test tools\test-page-logic.mjs
+ * 跑法：node --test src\tools\test-page-logic.mjs
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-const ROOT = path.resolve(new URL('.', import.meta.url).pathname.replace(/^\/(\w:)/, '$1'), '..');
-const APP = path.join(ROOT, 'ConfigHost', 'wwwroot', 'app.js');
+const ROOT = path.resolve(new URL('.', import.meta.url).pathname.replace(/^\/(\w:)/, '$1'), '..', '..');
+const APP = path.join(ROOT, 'src', 'confighost', 'wwwroot', 'app.js');
 
 const src = fs.readFileSync(APP, 'utf8');
 const MARK = '/* ===== 以下是 UI =====';

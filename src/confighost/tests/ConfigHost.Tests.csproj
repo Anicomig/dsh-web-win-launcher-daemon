@@ -20,7 +20,7 @@
       引用项目会把 WebView2 与 WinForms 一起拖进来，还会因 WinExe 产生额外麻烦。
       ConfigEditor 不依赖任何宿主类型，所以单文件编译即可。
     -->
-    <Compile Include="..\src\ConfigEditor.cs" Link="ConfigEditor.cs" />
-    <Compile Include="..\src\FolderTarget.cs" Link="FolderTarget.cs" />
+    <Compile Include="..\ConfigEditor.cs" Link="ConfigEditor.cs" />
+    <Compile Include="..\FolderTarget.cs" Link="FolderTarget.cs" />
   </ItemGroup>
 </Project>

@@ -140,7 +140,19 @@ function Assert-Equal {
         Add-Failure ("{0}（期望 [{1}]，实际 [{2}]）" -f $Message, $Expected, $Actual)
     }
 }
+
+function Assert-Contains {
+    param([string] $Haystack, [string] $Needle, [string] $Message)
+    $script:Assertions++
+    if ($Haystack -notlike ('*' + $Needle + '*')) {
+        Add-Failure ("{0}（未找到 [{1}]）" -f $Message, $Needle)
+    }
+}
 ```
+
+> **`Assert-Contains` 必须在骨架里**（T1 实测发现）：Task 1 自己的测试下一步就要用它，
+> 若留到 Task 4 才定义，这条断言会**静默失效**（`Assert-Contains` 未定义 → 调用报错或空转），
+> 测试看起来仍绿但什么都没验。
 
 创建 `scripts/tests/Toolchain.Tests.ps1`：
 
@@ -153,6 +165,14 @@ $checker = Join-Path $repo 'build\Check-Toolchain.ps1'
 # 注意：检查器探的是**机器全局**的 dotnet / csc / ps2exe —— 它们在任何开发机上都存在，
 # 所以不能断言"MISSING: dotnet"。能稳定断言的是 iscc：它装在仓库内 tools\innosetup\，
 # 一个空仓库必然没有。
+
+# ⚠️ 必须先断言检查器存在，再调用它（T1 实测发现）：
+# `& <不存在的脚本>` 抛 CommandNotFoundException，会**中断 try 块**却不记录任何失败，
+# 于是 $script:Failures.Count 仍是 0，红阶段假绿（实际 exit 0）。
+$exists = Test-Path -LiteralPath $checker
+Assert-True $exists 'build\Check-Toolchain.ps1 必须存在'
+if (-not $exists) { return }
+
 $fake = Join-Path $env:TEMP ('dsh-fake-repo-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Force -Path $fake | Out-Null
 try {
@@ -259,7 +279,7 @@ git commit -m "build: add toolchain checker and PS test skeleton"
 - Consumes: Task 1 的 `build/Check-Toolchain.ps1`
 - Produces:
   - `src/launcher/build.cmd` 输出 `<repo>\dist\dev-install\launcher\DshLauncher.exe`
-  - `src/confighost/build.cmd` 输出 `<repo>\dist\dev-install\confighost\DshConfigHost.exe` + 7 个 dll
+  - `src/confighost/build.cmd` 输出 `<repo>\dist\dev-install\confighost\DshConfigHost.exe` + 6 个 dll
   - `src/daemon/build.cmd` 输出 `<repo>\dist\dev-install\daemon\DshLauncherDaemon.exe`
   - 三个 build.cmd 全部接受可选参数 `-Out <dir>`（默认 `..\..\dist\dev-install\<component>`），供发行组装复用
 
@@ -548,7 +568,7 @@ cd ../..
 
 Expected:
 - `dist\dev-install\launcher\DshLauncher.exe` 存在
-- `dist\dev-install\confighost\DshConfigHost.exe` + `WebView2Loader.dll` 等 7 个 dll + `wwwroot\app.js` + `default-config.ps1` 存在
+- `dist\dev-install\confighost\DshConfigHost.exe` + `WebView2Loader.dll` 等 6 个 dll + `wwwroot\app.js` + `default-config.ps1` 存在
 - `dist\dev-install\daemon\DshLauncherDaemon.exe` 存在
 - `powershell -NoProfile -File dist\dev-install\daemon\DshLauncherDaemon.exe` 不报"找不到模块"（PS2EXE 模块可用性验证）
 - **`dist\dev-install\confighost\wwwroot\index.html` 存在**（验证 Step 10 第 1 条改对了）

@@ -24,6 +24,29 @@
 
 ---
 
+## §0 已知环境约定（所有任务适用）
+
+1. **所有 `.ps1` 一律 UTF-8 带 BOM + CRLF**（PowerShell 5.1 读中文必须有 BOM）。
+   与 `scripts\_Common.ps1`、`DshLauncherDaemon.ps1` 保持一致。
+2. **所有 `.cmd` 一律纯 ASCII**（批处理按控制台代码页解析中文）。
+3. **PowerShell 运行时一律 `powershell.exe`（5.1），不是 `pwsh` 7**。
+   禁用 `-AsByteStream`；字节读写一律用 .NET API
+   （`[System.IO.File]::ReadAllBytes` / `WriteAllBytes`）。
+4. `build/` 目录已由 T1 创建。
+5. **测试的红灯必须真实**：`& <不存在的脚本>` 抛 `CommandNotFoundException` 会**中止 `try` 块却不记录失败**，
+   导致假绿。任何"先断言某个文件存在再调用它"的测试，**必须显式 `Test-Path` + `Assert-True` 守卫**，
+   并用 `if (...) { ... }` 包住后续调用。
+6. **本 worktree 已设为 Medium 完整性**（2026-12-04 由 lead 执行
+   `icacls <worktree> /setintegritylevel "(OI)(CI)Medium"`）。
+   此前从 `F:\...\projectForDP` 继承的 **Low** 标签会让 `dotnet test` 的 testhost
+   `Win32Exception (5): 拒绝访问` 而中止（与代码无关）。现已修复，`dotnet test` 正常
+   （实测 `ConfigHost.Tests` 19/19 通过）。若后续又出现该错误，重跑上面那条 `icacls` 即可。
+7. **`src/launcher/build.cmd` 编译完必须 `icacls <exe> /setintegritylevel Medium`** ——
+   低完整性的托盘 exe 会**静默注册不上托盘图标**（`Shell_NotifyIcon` 返回 ACCESS_DENIED）。
+   `src/daemon/build.cmd` 同理。
+
+---
+
 ## §1 主表（权威契约）
 
 ### 1.1 路径规则的规范用例（所有实现必须逐字符合）
@@ -71,10 +94,10 @@
 
 | 任务 | 产出物 | 对外签名 / 内容 |
 |---|---|---|
-| **T1** | `build/Check-Toolchain.ps1` | `-RepoRoot <path>`（默认取脚本上级）、`-Quiet`。退出码 0=全就绪 / 1=有缺失。缺失时每项打印 `MISSING: <name> — <how to fix>`。检查项：`dotnet`、`csc`（`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`）、`ps2exe`（`Get-Module -ListAvailable`）、`iscc`（`<RepoRoot>\tools\innosetup\ISCC.exe`） |
-| | `scripts/tests/TestFramework.ps1` | `Add-Failure` `Assert-True` `Assert-Equal` `Assert-False` `Assert-FileExists` `Assert-FileNotExists` `Assert-Contains` `Assert-Throws` `New-TestDir` `Remove-TestDir` `Get-TestSummary`。全部**不抛异常**，只累积 `$script:Failures` |
+| **T1** | `build/Check-Toolchain.ps1` | `-RepoRoot <path>`（默认取脚本上级）、`-Quiet`。退出码 0=全就绪 / 1=有缺失。缺失时每项打印 `MISSING: <name> — <how to fix>`。检查项：`dotnet`、`csc`（`C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`）、`ps2exe`（`Get-Module -ListAvailable`）、`iscc`（`<RepoRoot>\tools\innosetup\ISCC.exe`）。**一次报全，不提前退出**。输出行前缀固定为 `OK: ` / `MISSING: ` |
+| | `scripts/tests/TestFramework.ps1` | **T1 阶段只建 4 个**：`Add-Failure` `Assert-True` `Assert-Equal` `Assert-Contains`。**T4 补全到 11 个**：再增 `Assert-False` `Assert-FileExists` `Assert-FileNotExists` `Assert-Throws` `New-TestDir` `Remove-TestDir` `Get-TestSummary`。全部**不抛异常**，只累积 `$script:Failures`（+ `$script:Assertions` 计数） |
 | **T2** | `src/launcher/build.cmd` | 产出 `dist\dev-install\launcher\DshLauncher.exe`；接受可选 `-Out <dir>` |
-| | `src/confighost/build.cmd` | 产出 `dist\dev-install\confighost\`（exe + 7 dll + `wwwroot\` + `default-config.ps1`）；接受可选 `-Out <dir>` |
+| | `src/confighost/build.cmd` | 产出 `dist\dev-install\confighost\`：`DshConfigHost.exe` + **6 个 dll** + `wwwroot\` + `default-config.ps1`；接受可选 `-Out <dir>`。**6 个 dll 的确切名单见 §1.4 `components.json` 的 confighost.runtime**（`WebView2Loader` `D3DCompiler_47_cor3` `PenImc_cor3` `PresentationNative_cor3` `vcruntime140_cor3` `wpfgfx_cor3`） |
 | | `src/daemon/build.cmd` | 产出 `dist\dev-install\daemon\DshLauncherDaemon.exe`；接受可选 `-Out <dir>`。**必须带 `-noError`，且编译后检查产物存在性** |
 | **T3** | `build/components.json` | 结构见 §1.4 |
 | | `build/Build-Release.ps1` | `-Out <dir>`（默认 `dist\release`）、`-Version <v>`（默认取 manifest）、`-SkipPlugins`。产出：发行树（`launcher\` `confighost\` `daemon\` `plugins\` `log\`）+ `dist\release-meta\version.txt` + `dist\release-meta\tray-build.cmd`。**发行树不得含 `data\` / `scripts\` / `autostart\`** |

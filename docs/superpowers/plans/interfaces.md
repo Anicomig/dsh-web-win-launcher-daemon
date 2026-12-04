@@ -44,6 +44,14 @@
 7. **`src/launcher/build.cmd` 编译完必须 `icacls <exe> /setintegritylevel Medium`** ——
    低完整性的托盘 exe 会**静默注册不上托盘图标**（`Shell_NotifyIcon` 返回 ACCESS_DENIED）。
    `src/daemon/build.cmd` 同理。
+8. **`.ps1` 没有 BOM 会静默假绿**（T3 实测）：无 BOM 的中文 `.ps1` 在 PS 5.1 下
+   `ParseException`，dot-source 失败但**退出码仍是 0**，断言数为 0。
+   新建 `.ps1` 后**先确认能 dot-source**（`powershell -NoProfile -Command ". '<file>'"`）再判红绿。
+9. **发行树的 `launcher\` 里没有两个自启 `.lnk` 源文件**（它们是安装期生成的）。
+   它们由 `Install.ps1` 运行时创建。**A6 的 `.iss` 不得把 `launcher\*.lnk` 列为 `[Files]` 源** ——
+   否则 iscc 因源缺失失败。发行树里 `launcher\` 只有 `DshLauncher.exe` + `LaunchDshLauncherDaemon.vbs`。
+10. **发行树的 `daemon\` 里有 `DshLauncherDaemon.ps1`**（源码副本，用于承载注入后的版本号；
+    ps2exe 产物无法事后打补丁）。这是**有意的**，不是多余文件。
 
 ---
 
@@ -99,8 +107,8 @@
 | **T2** | `src/launcher/build.cmd` | 产出 `dist\dev-install\launcher\DshLauncher.exe`；接受可选 `-Out <dir>` |
 | | `src/confighost/build.cmd` | 产出 `dist\dev-install\confighost\`：`DshConfigHost.exe` + **6 个 dll** + `wwwroot\` + `default-config.ps1`；接受可选 `-Out <dir>`。**6 个 dll 的确切名单见 §1.4 `components.json` 的 confighost.runtime**（`WebView2Loader` `D3DCompiler_47_cor3` `PenImc_cor3` `PresentationNative_cor3` `vcruntime140_cor3` `wpfgfx_cor3`） |
 | | `src/daemon/build.cmd` | 产出 `dist\dev-install\daemon\DshLauncherDaemon.exe`；接受可选 `-Out <dir>`。**必须带 `-noError`，且编译后检查产物存在性** |
-| **T3** | `build/components.json` | 结构见 §1.4 |
-| | `build/Build-Release.ps1` | `-Out <dir>`（默认 `dist\release`）、`-Version <v>`（默认取 manifest）、`-SkipPlugins`。产出：发行树（`launcher\` `confighost\` `daemon\` `plugins\` `log\`）+ `dist\release-meta\version.txt` + `dist\release-meta\tray-build.cmd`。**发行树不得含 `data\` / `scripts\` / `autostart\`** |
+| **T3** | `build/components.json` | 结构见 §1.4。**`version` 当前 = `0.3.0`**；`appId` = `{D5A7E2C1-4B93-4F08-9E6D-3A1B7C5D8E24}`（固定） |
+| | `build/Build-Release.ps1` | `-Out <dir>`（默认 `dist\release`）、`-Version <v>`（默认取 manifest）、`-SkipPlugins`。产出：发行树（`launcher\` `confighost\` `daemon\` `plugins\` `log\`）+ **`<-Out 的父目录>\release-meta\version.txt`** + 同目录 `tray-build.cmd`。**发行树不得含 `data\` / `scripts\` / `autostart\`**。含 `-Out` 安全闸（拒绝仓库根及其祖先）与产物的 `icacls /setintegritylevel Medium` |
 | **T4** | `scripts/tests/Run-Tests.ps1` | `-Filter <子串>`。跑同目录所有 `*.Tests.ps1`，打印断言数与失败数，任一失败 → 退出码 1 |
 | **T5** | `src/daemon/DshLauncherDaemon.ps1` | 脚本级 `param()`：`-PrintPaths` `-ExeDir <p>` `-DataDir <p>` `-OutFile <p>`。函数 `Resolve-DaemonPaths -ExeDir <p> -DataDirOverride <p>` → 14 字段对象（§1.2）。`-PrintPaths` 写一行 JSON 到 `-OutFile`（无 `-OutFile` 才写 stdout），`exit 0`，**不读配置、不建日志目录、不进主循环** |
 | | `docs/path-rules.md` | §1.1 + §1.2 的成文表述 |

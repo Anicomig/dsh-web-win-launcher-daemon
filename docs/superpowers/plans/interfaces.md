@@ -89,6 +89,22 @@
     再写到数据目录。若你手工复制模板当配置来测（会踩"配置文件是 LF"这条自检），
     必须自己归一：`($tpl -replace "`r`n", "`n")` 后用 `UTF8Encoding($true)` 写。
     **T10 的 `Install.ps1` 必须保留这个归一化**，否则自检的 LF 断言会失败。
+20. **`edit` 工具会剥掉 `.ps1` 的 UTF-8 BOM**（T10 实测）→ PS 5.1 报误导性的
+    `ParseException: Missing closing '}'` 并伴随乱码。
+    **每次用 `edit` 改完 `.ps1`，必须重新写回 BOM**：
+    ```powershell
+    $p = '<file>'; $t = [System.IO.File]::ReadAllText($p, [System.Text.Encoding]::UTF8)
+    [System.IO.File]::WriteAllText($p, $t, (New-Object System.Text.UTF8Encoding($true)))
+    ```
+    然后 `powershell -NoProfile -Command ". '<file>'"` 确认能点载。
+21. **T10 把 `install.json` 内联写在 `Install.ps1` 里**（因为 A2 的 `Write-InstallJson` 还没实现）。
+    **A2 必须把它抽成 `Write-InstallJson` 并替换掉内联逻辑**，字段名已与 B3 契约一致
+    （`installRoot` / `version` / `components` / `installedAt`）。
+22. **`Install.ps1 -DataDir` 走 `Get-DataDir` 的 4 条优先级**，不是"没传就用 APPDATA"：
+    给了 `-DataDir` 用它；没给则 `<root>\data` **存在**时优先（这正是 dev 树隔离的实现方式）。
+    **A6 的 `[Run]` 调 `Install.ps1` 时不要传 `-DataDir`**，否则发行安装会写进安装根而不是 APPDATA。
+23. **`Get-TemplatePath` / `Write-DefaultsJsonFromTemplate` 的签名是 `-Layout`，不是 `-Root`**
+    （T10 改的）。B3 计划里写成 `-Root` 的地方按 `-Layout` 实现。
 
 ---
 
@@ -98,7 +114,7 @@
 
 | 套件 | 命令 | 断言数 |
 |---|---|---|
-| PowerShell | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1` | **542**（BuildRelease 68 / DaemonPaths 54 / Framework 40 / Layout 30 / PathParity 345 / Toolchain 5） |
+| PowerShell | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1` | **618**（BuildRelease 68 / DaemonPaths 54 / Framework 40 / Layout 30 / PathParity 345 / Scripts 76 / Toolchain 5） |
 | 托盘 C# | `dotnet test src\launcher\tests\Tray.Tests.csproj` | **32**（16 路径 + 8 TrayConfig + 5 ShortcutSelfHeal + 3 ComponentPresence） |
 | ConfigHost C# | `dotnet test src\confighost\tests\ConfigHost.Tests.csproj` | **48**（19 原有 + 11 路径 + 18 T9 AppEnv） |
 | 页面逻辑 | `node --test src\tools\test-page-logic.mjs` | **16** |

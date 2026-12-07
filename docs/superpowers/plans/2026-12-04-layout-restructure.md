@@ -2482,6 +2482,23 @@ if ($deAbs -and ($deAbs.TrimEnd('\') -ieq $Layout.DaemonExe.TrimEnd('\'))) {
 `Fixed.ps1` 的备份目录改为 `$Layout.BackupDir`（数据目录下的 `_backup`）。
 `Initialization.ps1` 收敛为「重建 4 个 `.lnk` + 体检」，不再改 JSON 的 `daemonExe`（它已经是相对路径，搬目录后不用改）。
 
+> **⚠️ 两个脚本都必须新增 `-DataDir` 参数并传给 `Get-Layout`**（2026-12-07 lead 实测补正）：
+> 原文写的"不带 `-DataDir`，让它按规则解析"在**发行版**上是对的（走 APPDATA），
+> 但在 **dev 树 / 测试树**上是错的 —— 那棵树的数据目录是 `<root>\data`，
+> 而 `Get-Layout` 的自动解析依赖"`<root>\data` 目录**已经存在**"。
+> 当它不存在时（例如安装到全新目录、或测试用 `-DataDir` 指到别处），
+> `Fixed` 会跑去改 `%APPDATA%\DshLauncher\` 那份配置，
+> 而用户/dev 树那份**根本没被修**——且退出码是 0，看起来"修好了"。
+>
+> 改法：
+> ```powershell
+> param( ..., [string] $DataDir )          # 与 Install.ps1 / Uninstall.ps1 同名同义
+> ...
+> $layout = Get-Layout -Root $root -DataDir $DataDir
+> ```
+> 验收：`Fixed.ps1 -Root <树> -DataDir <数据>` 跑 `-Fix 1` 时，
+> **必须改的是 `<数据>` 里那份配置**，并且 `_backup` 也落在 `<数据>\` 下。
+
 - [ ] **Step 8: 改 `Uninstall.ps1`**
 
 第 [3] 段「用户数据」的目标从 `$layout.LogDir` + `$layout.ConfigPs1` 改为**整个数据目录** `$layout.DataDir`：

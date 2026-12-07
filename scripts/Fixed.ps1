@@ -39,6 +39,10 @@ param(
     # cmd 把逗号当参数分隔符，所以 "2,3" 会变成两个独立实参；这里把它们收拢回来
     [Parameter(ValueFromRemainingArguments=$true)][string[]] $Rest,
     [string]  $Root,
+    # 显式指定数据目录。不给则按 Get-DataDir 的 4 条优先级解析
+    # （dev 树 <root>\data 存在时自动用它；发行版走 %APPDATA%\DshLauncher）。
+    # 与 Install.ps1 / Uninstall.ps1 同名同义。
+    [string]  $DataDir,
     [switch]  $All,
     [switch]  $DryRun
 )
@@ -173,7 +177,7 @@ function Fix-Encoding {
 try {
     Clear-Problems
     $root   = Get-InstallRoot -ScriptsDir $PSScriptRoot -Override $Root
-    $layout = Get-Layout -Root $root
+    $layout = Get-Layout -Root $root -DataDir $DataDir
 
     Write-Host ''
     Write-Host '=====================================================' -ForegroundColor Cyan

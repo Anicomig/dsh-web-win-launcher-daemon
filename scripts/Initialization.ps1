@@ -37,7 +37,10 @@
 [CmdletBinding()]
 param(
     [string] $Root,
-    [string] $StartupDir
+    [string] $StartupDir,
+    # 显式指定数据目录。不给则按 Get-DataDir 的 4 条优先级解析
+    # （dev 树 <root>\data 存在时自动用它；发行版走 %APPDATA%\DshLauncher）。
+    [string] $DataDir
 )
 
 $ErrorActionPreference = 'Stop'
@@ -47,7 +50,7 @@ $ErrorActionPreference = 'Stop'
 try {
     Clear-Problems
     $root   = Get-InstallRoot -ScriptsDir $PSScriptRoot -Override $Root
-    $layout = Get-Layout -Root $root
+    $layout = Get-Layout -Root $root -DataDir $DataDir
 
     Write-Host ''
     Write-Host '=====================================================' -ForegroundColor White

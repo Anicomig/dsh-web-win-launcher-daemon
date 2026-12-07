@@ -1,12 +1,21 @@
 ﻿// Tray\ConfigPageLauncher.cs - opens the configuration window.
 //
-// The page is hosted by ConfigHost\DshConfigHost.exe (WinForms + WebView2).
-// The host discovers absolute paths from its own location, so the tray no
-// longer has to maintain a paths.js side channel, and no browser or custom
-// protocol is involved any more.
+// The page is hosted by <root>\confighost\DshConfigHost.exe (WinForms + WebView2).
+// The host discovers absolute paths from its own location, so the tray no longer
+// has to maintain a paths.js side channel, and no browser or custom protocol is
+// involved any more.
 //
-// Contract unchanged: never throws; every failure comes back as a message
-// the tray can show.
+// `installRoot` is the REAL install root (the parent of launcher/ confighost/
+// daemon/), not the daemon directory: the host component lives in a sibling folder.
+// It used to be passed cfg.DaemonDirectory, which worked only because the old
+// layout had both components in the same folder.
+//
+// R3: a missing config host degrades. The message says the component is not
+// installed; it must NOT tell the user to run build.cmd — an end user who did not
+// install that component has no repository to build.
+//
+// Contract unchanged: never throws; every failure comes back as a message the
+// tray can show.
 
 using System;
 using System.Diagnostics;
@@ -16,8 +25,11 @@ namespace DshLauncher.Tray
 {
     internal static class ConfigPageLauncher
     {
-        private const string HostDirName = "ConfigHost";
-        private const string HostExeName = "DshConfigHost.exe";
+        internal const string HostDirName = "confighost";
+        internal const string HostExeName = "DshConfigHost.exe";
+
+        /// <summary>Message returned when the config host component is not installed.</summary>
+        internal const string NotInstalledMessage = "未安装配置窗口组件（confighost）";
 
         public static string OpenConfigPage(string installRoot, string trayExePath)
         {
@@ -31,8 +43,8 @@ namespace DshLauncher.Tray
                 string hostExe = Path.Combine(installRoot, HostDirName, HostExeName);
                 if (!File.Exists(hostExe))
                 {
-                    return "找不到 " + HostDirName + "\\" + HostExeName
-                         + "（DshConfigHost 未编译，请先运行 ConfigHost\build.cmd）";
+                    // Degradation, not an error: the component is simply not installed.
+                    return NotInstalledMessage;
                 }
 
                 ProcessStartInfo si = new ProcessStartInfo();

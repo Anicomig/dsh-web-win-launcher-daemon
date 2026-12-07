@@ -53,6 +53,13 @@ namespace DshLauncher
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
 
+                // Shortcut self-heal (Review Focus #1): .lnk files store absolute
+                // paths, so moving the install folder breaks them. Repair them here,
+                // before anything else, so a moved install needs no repair script.
+                // EnsureAll swallows its own exceptions; this guard only protects the
+                // startup path from a failure in resolving the paths themselves.
+                HealShortcuts();
+
                 using (var host = new NotifyIconHost())
                 {
                     host.Initialize();
@@ -74,6 +81,51 @@ namespace DshLauncher
                 Log(ex.StackTrace);
                 return 1;
             }
+        }
+
+        // ---- shortcut self-heal -------------------------------------------
+
+        /// <summary>
+        /// Rebuilds the four shortcuts when the install folder was moved.
+        ///
+        /// Runs before the tray icon appears, because a user who moved the folder
+        /// would otherwise be left with dead shortcuts until the next start. Every
+        /// failure is swallowed: self-heal must never stop the tray from starting.
+        /// </summary>
+        private static void HealShortcuts()
+        {
+            try
+            {
+                string exeDirectory = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
+                if (string.IsNullOrEmpty(exeDirectory))
+                {
+                    exeDirectory = AppDomain.CurrentDomain.BaseDirectory;
+                }
+
+                LauncherPaths.ResolvedPaths paths =
+                    LauncherPaths.PathResolver.Resolve(exeDirectory);
+                System.Collections.Generic.IList<string> repaired =
+                    ShortcutSelfHeal.EnsureAll(paths);
+
+                if (repaired != null && repaired.Count > 0)
+                {
+                    Log("shortcuts repaired: " + string.Join(", ", ToArray(repaired)));
+                }
+            }
+            catch (Exception ex)
+            {
+                Log("shortcut self-heal skipped: " + ex.Message);
+            }
+        }
+
+        private static string[] ToArray(System.Collections.Generic.IList<string> list)
+        {
+            string[] result = new string[list.Count];
+            for (int i = 0; i < list.Count; i++)
+            {
+                result[i] = list[i];
+            }
+            return result;
         }
 
         // ---- diagnostics -------------------------------------------------

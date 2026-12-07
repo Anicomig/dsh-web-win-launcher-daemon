@@ -3,15 +3,30 @@
 //
 // Language level: C# 5 / .NET Framework 4.0.
 // No null-conditional operators, no string interpolation, no expression bodied
-// members, no nameof, no tuples. Get-only properties are backed by private
-// fields so the port can be refreshed in place.
+// members, no nameof, no tuples, no get-only auto-properties. Get-only properties
+// are backed by private fields so the port can be refreshed in place.
+//
+// PATHS (Task 8): every location now comes from LauncherPaths.PathResolver, the
+// shared C# implementation of docs/path-rules.md. The tray no longer walks up from
+// its own directory guessing where things are: it derives ONE install root from its
+// own exe directory and takes all 14 paths from that (R2 in the layout plan).
+//
+// THE SUBTLE PART - two forms of the daemon path, two different consumers:
+//
+//   DaemonExePath          ABSOLUTE. DaemonController uses it for File.Exists and
+//                          ProcessStartInfo.FileName. It must stay absolute.
+//   JSON "daemonExe"       RELATIVE to the install root (R2). That is what makes the
+//                          install folder movable: the JSON never carries a stale
+//                          absolute path.
+//
+// So the field stores the absolute path and only the serialization relativizes it
+// (BuildJson / ToRelativeDaemonExe). Do not "simplify" this by storing the relative
+// value in the field: the process launcher would then try to start a relative image.
 //
 // The JSON file is parsed with a tiny tolerant flat reader on purpose: we do not
-// want a reference to System.Web.Extensions (JavaScriptSerializer) just for two
+// want a reference to System.Web.Extensions (JavaScriptSerializer) just for a few
 // fields, and we must tolerate a hand-edited file whose path uses single
 // backslashes instead of the JSON required double backslashes.
-//
-// This file is deliberately ASCII-only so that encoding issues cannot corrupt it.
 
 using System;
 using System.Collections.Generic;
@@ -20,6 +35,7 @@ using System.IO;
 using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
+using LauncherPaths;
 
 namespace DshLauncher.Tray
 {
@@ -28,8 +44,6 @@ namespace DshLauncher.Tray
         private const int DefaultWebPort = 3080;
         private const string DefaultWebHost = "http://127.0.0.1:";
         private const string JsonFileName = "DshLauncher.json";
-        private const string DaemonExeName = "DshLauncherDaemon.exe";
-        private const string DaemonConfigFileName = "DshLauncherDaemon_Config.ps1";
         private const string DaemonExeKey = "daemonExe";
         private const string WebPortKey = "webPort";
         // 「打开方式」与 app-id：与 daemonExe/webPort 同住 DshLauncher.json，
@@ -37,10 +51,9 @@ namespace DshLauncher.Tray
         private const string OpenModeKey = "openMode";
         private const string EdgeAppIdKey = "edgeAppId";
 
+        private readonly ResolvedPaths _paths;
         private string _daemonExePath;
         private int _webPort;
-        private string _daemonDirectory;
-        private string _logDirectory;
         private string _webUrl;
         private string _configFilePath;
         private string _loadError;
@@ -51,22 +64,35 @@ namespace DshLauncher.Tray
         private string _dshHome = string.Empty;
         private bool _dshHomeLoaded;
 
-        // Absolute path to DshLauncherDaemon.exe, read from the JSON file.
+        /// <summary>
+        /// Every path this tray derives from its own location (interfaces.md §1.2).
+        /// Never null: the last-resort fallback is an all-empty instance, so consumers
+        /// can dereference it without a null check.
+        /// </summary>
+        public ResolvedPaths Paths { get { return _paths; } }
+
+        /// <summary>
+        /// ABSOLUTE path to DshLauncherDaemon.exe. This is what the process launcher
+        /// uses (File.Exists + ProcessStartInfo.FileName); the JSON copy is relative.
+        /// </summary>
         public string DaemonExePath { get { return _daemonExePath; } }
+
+        /// <summary>Alias for <see cref="Paths"/>.DaemonDir, kept for existing callers.</summary>
+        public string DaemonDirectory { get { return _paths.DaemonDir; } }
+
+        /// <summary>Alias for <see cref="Paths"/>.LogDir, kept for existing callers.</summary>
+        public string LogDirectory { get { return _paths.LogDir; } }
 
         // Web port for the daemon UI, read from the JSON file.
         public int WebPort { get { return _webPort; } }
 
-        // Directory containing DaemonExePath. Derived, never read from JSON.
-        public string DaemonDirectory { get { return _daemonDirectory; } }
-
-        // DaemonDirectory + "\log". Derived, never read from JSON.
-        public string LogDirectory { get { return _logDirectory; } }
-
         // "http://127.0.0.1:" + WebPort + "/". Derived.
         public string WebUrl { get { return _webUrl; } }
 
-        // Absolute path of the JSON file this instance was loaded from.
+        /// <summary>
+        /// Absolute path of the JSON file this instance was loaded from. When no file
+        /// existed it is <see cref="Paths"/>.TrayJson, i.e. where it will be created.
+        /// </summary>
         public string ConfigFilePath { get { return _configFilePath; } }
 
         // "browser" = 默认浏览器；"app" = Edge 网页应用（PWA）
@@ -74,12 +100,26 @@ namespace DshLauncher.Tray
         // 32 个 a-p 字符的 app-id；OpenMode="app" 时才有意义
         public string EdgeAppId { get { return _edgeAppId; } }
 
+        /// <summary>
+        /// R3: the config host component is installed. The ONE criterion for
+        /// "component present" is the entry file existing — no manifest is read.
+        /// The menu hides 「配置」 when this is false.
+        /// </summary>
+        public bool CanOpenConfigHost { get { return File.Exists(_paths.ConfigHostExe); } }
+
+        /// <summary>
+        /// R3: the daemon component is installed. When false the tray reports
+        /// "未安装守护进程组件（daemon）" instead of trying to launch it forever.
+        /// </summary>
+        public bool HasDaemon { get { return File.Exists(_paths.DaemonExe); } }
+
         // Human readable reason the last Load() fell back to defaults; null if fine.
         public string LoadError { get { return _loadError; } }
 
         /// <summary>
         /// The DSH home the daemon pins for its child, read from
-        /// CONFIG_DSH_HOME in DshLauncherDaemon_Config.ps1.
+        /// CONFIG_DSH_HOME in DshLauncherDaemon_Config.ps1 (which now lives in the
+        /// DATA directory, not next to the daemon exe — see interfaces.md §1.2).
         ///
         /// The bridge plugin writes its shared secret under this home, so reading
         /// it from the daemon's own config (rather than from the tray's ambient
@@ -98,30 +138,26 @@ namespace DshLauncher.Tray
                 _dshHomeLoaded = true;
                 try
                 {
-                    string dir = _daemonDirectory;
-                    if (!string.IsNullOrEmpty(dir))
+                    string configPs1 = _paths.DaemonConfig;
+                    if (!string.IsNullOrEmpty(configPs1) && File.Exists(configPs1))
                     {
-                        string configPs1 = Path.Combine(dir, DaemonConfigFileName);
-                        if (File.Exists(configPs1))
+                        string text;
+                        try
                         {
-                            string text;
-                            try
-                            {
-                                text = File.ReadAllText(configPs1, Encoding.UTF8);
-                            }
-                            catch (Exception)
-                            {
-                                text = File.ReadAllText(configPs1);
-                            }
+                            text = File.ReadAllText(configPs1, Encoding.UTF8);
+                        }
+                        catch (Exception)
+                        {
+                            text = File.ReadAllText(configPs1);
+                        }
 
-                            // $CONFIG_DSH_HOME = "C:\Users\x\.dsh"   (value always quoted)
-                            Match m = Regex.Match(text,
-                                "\\$\\s*CONFIG_DSH_HOME\\s*=\\s*[\"']([^\"']+)[\"']",
-                                RegexOptions.Multiline);
-                            if (m.Success)
-                            {
-                                _dshHome = m.Groups[1].Value.Trim();
-                            }
+                        // $CONFIG_DSH_HOME = "C:\Users\x\.dsh"   (value always quoted)
+                        Match m = Regex.Match(text,
+                            "\\$\\s*CONFIG_DSH_HOME\\s*=\\s*[\"']([^\"']+)[\"']",
+                            RegexOptions.Multiline);
+                        if (m.Success)
+                        {
+                            _dshHome = m.Groups[1].Value.Trim();
                         }
                     }
                 }
@@ -134,38 +170,79 @@ namespace DshLauncher.Tray
             }
         }
 
-        private TrayConfig()
+        private TrayConfig(ResolvedPaths paths)
         {
-            _daemonExePath = string.Empty;
-            _daemonDirectory = string.Empty;
-            _logDirectory = string.Empty;
+            _paths = paths == null ? EmptyPaths() : paths;
+            _daemonExePath = _paths.DaemonExe;
             _webUrl = DefaultWebHost + DefaultWebPort.ToString(CultureInfo.InvariantCulture) + "/";
-            _configFilePath = string.Empty;
+            _configFilePath = _paths.TrayJson;
             _webPort = DefaultWebPort;
             _loadError = null;
         }
+
+        // ---------------------------------------------------------------
+        // Loading
+        // ---------------------------------------------------------------
 
         // Load from disk. NEVER throws. On any failure returns a config with
         // sensible defaults and sets LoadError to a message.
         public static TrayConfig Load()
         {
-            TrayConfig config = new TrayConfig();
+            string exeDirectory = null;
+            ResolvedPaths paths = null;
+
             try
             {
-                string exeDirectory = GetExeDirectory();
-                List<string> candidates = BuildCandidatePaths(exeDirectory);
+                exeDirectory = GetExeDirectory();
+                paths = PathResolver.Resolve(exeDirectory);
+            }
+            catch (Exception)
+            {
+                paths = null;
+            }
+
+            if (paths == null)
+            {
+                TrayConfig broken = new TrayConfig(EmptyPaths());
+                broken._loadError = "Failed to resolve install paths from the tray location.";
+                return broken;
+            }
+
+            return LoadCore(paths, exeDirectory);
+        }
+
+        /// <summary>
+        /// Loads against explicitly resolved paths. This is the overload tests use:
+        /// they must not have to fake where the executing assembly lives.
+        /// </summary>
+        internal static TrayConfig Load(ResolvedPaths paths)
+        {
+            if (paths == null)
+            {
+                return Load();
+            }
+
+            return LoadCore(paths, paths.LauncherDir);
+        }
+
+        private static TrayConfig LoadCore(ResolvedPaths paths, string exeDirectory)
+        {
+            TrayConfig config = new TrayConfig(paths);
+            try
+            {
+                List<string> candidates = BuildCandidatePaths(paths, exeDirectory);
                 string found = FindFirstExisting(candidates);
 
                 if (found == null)
                 {
                     // No config file anywhere: use defaults, but remember where it
-                    // would have lived (candidate #2) so a later refresh can create it.
-                    config._configFilePath = PreferredConfigPath(exeDirectory);
-                    config.SetDaemonExePath(GetDefaultDaemonExePath(exeDirectory), exeDirectory);
+                    // lives (the data directory) so a later refresh can create it.
+                    config._configFilePath = paths.TrayJson;
+                    config._daemonExePath = paths.DaemonExe;
                     config._loadError = "Configuration file not found. Searched: "
                         + JoinPaths(candidates)
                         + ". Falling back to defaults.";
-                    config.RecomputeDerived(exeDirectory);
+                    config.RecomputeDerived();
                     return config;
                 }
 
@@ -178,9 +255,14 @@ namespace DshLauncher.Tray
 
                 if (daemonExe == null || daemonExe.Trim().Length == 0)
                 {
-                    daemonExe = GetDefaultDaemonExePath(exeDirectory);
+                    daemonExe = paths.DaemonExe;
                     problem = "Missing or empty \"" + DaemonExeKey + "\" in " + found
                         + "; using " + daemonExe + ".";
+                }
+                else
+                {
+                    // Relative (new) and absolute (0.3.0) values are both accepted.
+                    daemonExe = ResolveDaemonExe(paths, daemonExe);
                 }
 
                 if (port <= 0)
@@ -199,8 +281,8 @@ namespace DshLauncher.Tray
                 }
 
                 config._webPort = port;
-                config.SetDaemonExePath(daemonExe, exeDirectory);
-                config.RecomputeDerived(exeDirectory);
+                config.SetDaemonExePath(daemonExe, paths);
+                config.RecomputeDerived();
                 config._loadError = problem;
 
                 // openMode / edgeAppId 就在这份 JSON 里（由 DshConfigHost 的
@@ -223,19 +305,16 @@ namespace DshLauncher.Tray
                 // Last resort: a usable object, never an exception.
                 try
                 {
-                    string exeDirectory = GetExeDirectory();
-                    config._configFilePath = PreferredConfigPath(exeDirectory);
+                    config._configFilePath = paths.TrayJson;
                     config._webPort = DefaultWebPort;
-                    config.SetDaemonExePath(GetDefaultDaemonExePath(exeDirectory), exeDirectory);
-                    config.RecomputeDerived(exeDirectory);
+                    config.SetDaemonExePath(paths.DaemonExe, paths);
+                    config.RecomputeDerived();
                     config._loadError = "Failed to load configuration: " + ex.Message;
                 }
                 catch (Exception inner)
                 {
-                    config._daemonExePath = DaemonExeName;
+                    config._daemonExePath = paths.DaemonExe;
                     config._webPort = DefaultWebPort;
-                    config._daemonDirectory = string.Empty;
-                    config._logDirectory = "log";
                     config._webUrl = DefaultWebHost
                         + DefaultWebPort.ToString(CultureInfo.InvariantCulture) + "/";
                     config._configFilePath = JsonFileName;
@@ -245,21 +324,75 @@ namespace DshLauncher.Tray
             }
         }
 
-        // Re-read $CONFIG_PORT from DshLauncherDaemon_Config.ps1 in DaemonDirectory,
+        // ---------------------------------------------------------------
+        // daemonExe: the one field with two forms
+        // ---------------------------------------------------------------
+
+        /// <summary>
+        /// Resolves the JSON "daemonExe" value to an ABSOLUTE path.
+        ///   empty            -> the install-root default (&lt;root&gt;\daemon\...)
+        ///   relative         -> combined with the install root (the new form, R2)
+        ///   already absolute -> returned as is (compatibility with 0.3.0 files)
+        /// </summary>
+        internal static string ResolveDaemonExe(ResolvedPaths paths, string jsonValue)
+        {
+            string fallback = paths == null ? string.Empty : paths.DaemonExe;
+
+            if (jsonValue == null || jsonValue.Trim().Length == 0)
+            {
+                return fallback;
+            }
+
+            string v = jsonValue.Trim();
+            if (Path.IsPathRooted(v))
+            {
+                return v;
+            }
+
+            string root = paths == null ? null : paths.InstallRoot;
+            if (string.IsNullOrEmpty(root))
+            {
+                return v;
+            }
+
+            return Path.Combine(root, v);
+        }
+
+        /// <summary>
+        /// Converts an absolute daemon path into the form stored in JSON: relative to
+        /// the install root, or the absolute value when it lies outside the root (an
+        /// old layout / a manually pointed install cannot be relativized).
+        /// </summary>
+        internal static string ToRelativeDaemonExe(ResolvedPaths paths, string absDaemonExe)
+        {
+            if (string.IsNullOrEmpty(absDaemonExe))
+            {
+                return string.Empty;
+            }
+
+            string root = paths == null ? null : paths.InstallRoot;
+            if (!string.IsNullOrEmpty(root)
+                && absDaemonExe.StartsWith(root + "\\", StringComparison.OrdinalIgnoreCase))
+            {
+                return absDaemonExe.Substring(root.Length + 1);   // daemon\DshLauncherDaemon.exe
+            }
+
+            return absDaemonExe;
+        }
+
+        // ---------------------------------------------------------------
+        // Port refresh
+        // ---------------------------------------------------------------
+
+        // Re-read $CONFIG_PORT from DshLauncherDaemon_Config.ps1 in the DATA directory,
         // then write the JSON back to disk with the new port. Returns true if the
         // port changed. NEVER throws.
         public bool RefreshPortFromDaemonConfig()
         {
             try
             {
-                string daemonDirectory = _daemonDirectory;
-                if (daemonDirectory == null || daemonDirectory.Length == 0)
-                {
-                    return false;
-                }
-
-                string configPs1 = Path.Combine(daemonDirectory, DaemonConfigFileName);
-                if (!File.Exists(configPs1))
+                string configPs1 = _paths.DaemonConfig;
+                if (string.IsNullOrEmpty(configPs1) || !File.Exists(configPs1))
                 {
                     return false;
                 }
@@ -296,16 +429,22 @@ namespace DshLauncher.Tray
                 string target = _configFilePath;
                 if (target == null || target.Length == 0)
                 {
-                    // The file was never found: create it at the preferred location.
-                    target = PreferredConfigPath(GetExeDirectory());
+                    // The file was never found: create it in the data directory.
+                    target = _paths.TrayJson;
+                }
+                if (target == null || target.Length == 0)
+                {
+                    return false;
                 }
 
-                string json = BuildJson(_daemonExePath, newPort, _openMode, _edgeAppId);
+                // NOTE: BuildJson relativizes internally. Refreshing the port must not
+                // write the absolute path back into the file (R2).
+                string json = BuildJson(_paths, _daemonExePath, newPort, _openMode, _edgeAppId);
                 File.WriteAllText(target, json, new UTF8Encoding(false));
 
                 _configFilePath = target;
                 _webPort = newPort;
-                RecomputeDerived(GetExeDirectory());
+                RecomputeDerived();
                 return true;
             }
             catch (Exception)
@@ -318,44 +457,47 @@ namespace DshLauncher.Tray
         // Internals
         // ---------------------------------------------------------------
 
-        private void SetDaemonExePath(string daemonExe, string exeDirectory)
+        private void SetDaemonExePath(string daemonExe, ResolvedPaths paths)
         {
-            _daemonExePath = daemonExe == null ? string.Empty : daemonExe.Trim();
+            string resolved = ResolveDaemonExe(paths, daemonExe);
+            _daemonExePath = resolved == null ? string.Empty : resolved;
             if (_daemonExePath.Length == 0)
             {
-                _daemonExePath = Path.Combine(GetDefaultDaemonDirectory(exeDirectory), DaemonExeName);
+                _daemonExePath = paths == null ? string.Empty : paths.DaemonExe;
             }
         }
 
-        private void RecomputeDerived(string exeDirectory)
+        private void RecomputeDerived()
         {
-            string directory = null;
-            if (_daemonExePath != null && _daemonExePath.Length > 0)
-            {
-                try
-                {
-                    directory = Path.GetDirectoryName(_daemonExePath);
-                }
-                catch (Exception)
-                {
-                    directory = null;
-                }
-            }
-
-            if (directory == null || directory.Length == 0)
-            {
-                directory = GetDefaultDaemonDirectory(exeDirectory);
-            }
-
-            _daemonDirectory = directory;
-            _logDirectory = Path.Combine(directory, "log");
             _webUrl = DefaultWebHost
                 + _webPort.ToString(CultureInfo.InvariantCulture) + "/";
 
             if (_configFilePath == null || _configFilePath.Length == 0)
             {
-                _configFilePath = PreferredConfigPath(exeDirectory);
+                _configFilePath = _paths.TrayJson;
             }
+        }
+
+        // An all-empty ResolvedPaths, used only when the exe location itself cannot
+        // be resolved. Consumers dereference these strings, so they must not be null.
+        private static ResolvedPaths EmptyPaths()
+        {
+            ResolvedPaths p = new ResolvedPaths();
+            p.InstallRoot = string.Empty;
+            p.DataDir = string.Empty;
+            p.LogDir = string.Empty;
+            p.LauncherDir = string.Empty;
+            p.DaemonDir = string.Empty;
+            p.ConfigHostDir = string.Empty;
+            p.DaemonExe = string.Empty;
+            p.TrayExe = string.Empty;
+            p.ConfigHostExe = string.Empty;
+            p.DaemonConfig = string.Empty;
+            p.TrayJson = string.Empty;
+            p.DefaultsJson = string.Empty;
+            p.InstallJson = string.Empty;
+            p.BackupDir = string.Empty;
+            return p;
         }
 
         // Directory of the running executable. Falls back to the application base
@@ -415,89 +557,23 @@ namespace DshLauncher.Tray
             return directory;
         }
 
-        // Search order:
-        //   1. <exe dir>\DshLauncher.json           (i.e. DshLauncher\dist\DshLauncher.json)
-        //   2. <parent of exe dir>\DshLauncher.json  (i.e. DshLauncher\DshLauncher.json)
-        //   3. <parent of that>\DshLauncher.json
-        private static List<string> BuildCandidatePaths(string exeDirectory)
+        // Search order (Task 8 Step 3e):
+        //   1. <data>\DshLauncher.json            (the new home; data directory)
+        //   2. <root>\launcher\DshLauncher.json   (dev tree that was never initialised)
+        //   3. <exe dir>\DshLauncher.json         (old layout fallback)
+        private static List<string> BuildCandidatePaths(ResolvedPaths paths, string exeDirectory)
         {
-            List<string> paths = new List<string>();
+            List<string> candidates = new List<string>();
 
-            // Candidate #1 is directly in the executing assembly's own directory.
-            string level1 = exeDirectory;
-            AddUnique(paths, Combine(level1, JsonFileName));
-
-            string level2 = SafeDirectoryName(level1);
-            AddUnique(paths, Combine(level2, JsonFileName));
-
-            string level3 = SafeDirectoryName(level2);
-            AddUnique(paths, Combine(level3, JsonFileName));
-
-            return paths;
-        }
-
-        // Preferred location for a JSON file that has to be created: candidate #2,
-        // the "<parent of exe dir>\DshLauncher.json" path.
-        private static string PreferredConfigPath(string exeDirectory)
-        {
-            List<string> candidates = BuildCandidatePaths(exeDirectory);
-            if (candidates.Count > 1)
+            if (paths != null)
             {
-                return candidates[1];
-            }
-            if (candidates.Count > 0)
-            {
-                return candidates[0];
-            }
-            return JsonFileName;
-        }
-
-        // "<parent of the DshLauncher folder>\DshLauncherDaemon.exe".
-        private static string GetDefaultDaemonExePath(string exeDirectory)
-        {
-            return Path.Combine(GetDefaultDaemonDirectory(exeDirectory), DaemonExeName);
-        }
-
-        private static string GetDefaultDaemonDirectory(string exeDirectory)
-        {
-            // Candidate #2 lives in the "DshLauncher" folder; the daemon sits one
-            // level above it.
-            string launcherFolder = SafeDirectoryName(exeDirectory);
-            string daemonFolder = SafeDirectoryName(launcherFolder);
-
-            if (daemonFolder == null || daemonFolder.Length == 0)
-            {
-                daemonFolder = launcherFolder;
+                AddUnique(candidates, paths.TrayJson);
+                AddUnique(candidates, Combine(paths.LauncherDir, JsonFileName));
             }
 
-            if (daemonFolder == null || daemonFolder.Length == 0)
-            {
-                daemonFolder = exeDirectory;
-            }
+            AddUnique(candidates, Combine(exeDirectory, JsonFileName));
 
-            if (daemonFolder == null)
-            {
-                daemonFolder = string.Empty;
-            }
-
-            return daemonFolder;
-        }
-
-        private static string SafeDirectoryName(string path)
-        {
-            if (path == null || path.Length == 0)
-            {
-                return null;
-            }
-
-            try
-            {
-                return Path.GetDirectoryName(path);
-            }
-            catch (Exception)
-            {
-                return null;
-            }
+            return candidates;
         }
 
         private static string Combine(string directory, string fileName)
@@ -798,14 +874,17 @@ namespace DshLauncher.Tray
         // Serialization
         // ---------------------------------------------------------------
 
-        // Writes the shape the loader expects, escaping backslashes in daemonExe as "\\".
+        // Writes the shape the loader expects. The daemon path is stored RELATIVE to
+        // the install root (R2): that is what keeps the install folder movable, and
+        // this method takes the absolute path so no caller can forget to relativize.
         //
         // openMode / edgeAppId 必须一起写回：这份 JSON 里存着「打开方式」，
         // 而本函数只负责刷新端口 —— 早先只写 daemonExe/webPort，会把用户的
         // 打开方式抹成默认值。
-        private static string BuildJson(string daemonExe, int webPort, string openMode, string edgeAppId)
+        internal static string BuildJson(
+            ResolvedPaths paths, string daemonExe, int webPort, string openMode, string edgeAppId)
         {
-            string path = daemonExe == null ? string.Empty : daemonExe;
+            string path = ToRelativeDaemonExe(paths, daemonExe);
             path = path.Replace("\\", "\\\\").Replace("\"", "\\\"");
 
             string mode = (openMode == "app") ? "app" : "browser";

@@ -47,20 +47,25 @@ namespace DshLauncher.Tray
         /// Starts dsh web and returns a human readable result. Never throws: every
         /// failure comes back as a message the caller can display.
         /// </summary>
-        /// <param name="daemonDirectory">
-        /// Directory holding DshLauncherDaemon_Config.ps1. Located from the JSON
-        /// config, so it follows the daemon wherever the folder is moved.
+        /// <param name="paths">
+        /// The resolved install paths. The config file now lives in the DATA directory
+        /// (<c>paths.DaemonConfig</c>), not next to the daemon exe, and the working
+        /// directory fallback is <c>paths.DaemonDir</c>.
         /// </param>
-        public static string StartDshWeb(string daemonDirectory)
+        public static string StartDshWeb(LauncherPaths.ResolvedPaths paths)
         {
             try
             {
-                if (string.IsNullOrEmpty(daemonDirectory))
+                if (paths == null)
                 {
-                    return "启动 dsh web 失败: 尚未确定守护进程目录";
+                    return "启动 dsh web 失败: 尚未确定安装路径";
                 }
 
-                string configPs1 = Path.Combine(daemonDirectory, DaemonConfigFileName);
+                string configPs1 = paths.DaemonConfig;
+                if (string.IsNullOrEmpty(configPs1))
+                {
+                    return "启动 dsh web 失败: 尚未确定数据目录";
+                }
                 if (!File.Exists(configPs1))
                 {
                     return "找不到 " + DaemonConfigFileName + "，无法启动 dsh web";
@@ -121,7 +126,7 @@ namespace DshLauncher.Tray
                 }
                 else
                 {
-                    workDir = daemonDirectory;
+                    workDir = paths.DaemonDir;
                 }
 
                 List<string> args = new List<string>();

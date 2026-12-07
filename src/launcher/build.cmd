@@ -77,6 +77,8 @@ rem visible whichever theme the user runs.
   "%PROJDIR%\Tray\DarkMenuRenderer.cs" ^
   "%PROJDIR%\Tray\DshWebLauncher.cs" ^
   "%PROJDIR%\Tray\TrayConfig.cs" ^
+  "%PROJDIR%\Tray\ShortcutSelfHeal.cs" ^
+  "%PROJDIR%\..\shared\PathResolver.cs" ^
   "%PROJDIR%\Tray\DshWebScope.cs" ^
   "%PROJDIR%\Tray\TcpListenerProbe.cs" ^
   "%PROJDIR%\Tray\WebTokenReader.cs" ^

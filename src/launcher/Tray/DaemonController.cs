@@ -219,6 +219,14 @@ namespace DshLauncher.Tray
             {
                 TrayConfig cfg = _configProvider();
 
+                // R3: a missing daemon must degrade, not spin. Trying to start a
+                // non-existent image (or letting the menu toggle restart it forever)
+                // turns into an empty restart loop, so report the component as absent.
+                if (!cfg.HasDaemon)
+                {
+                    return "未安装守护进程组件（daemon）";
+                }
+
                 if (!File.Exists(cfg.DaemonExePath))
                 {
                     return "找不到守护进程: " + cfg.DaemonExePath;
@@ -231,7 +239,7 @@ namespace DshLauncher.Tray
 
                 ProcessStartInfo si = new ProcessStartInfo();
                 si.FileName = cfg.DaemonExePath;
-                si.WorkingDirectory = cfg.DaemonDirectory;
+                si.WorkingDirectory = cfg.Paths.DaemonDir;
                 si.UseShellExecute = true;
 
                 Process.Start(si);
@@ -429,7 +437,7 @@ namespace DshLauncher.Tray
             try
             {
                 TrayConfig cfg = _configProvider();
-                return DshWebLauncher.StartDshWeb(cfg.DaemonDirectory);
+                return DshWebLauncher.StartDshWeb(cfg.Paths);
             }
             catch (Exception ex)
             {

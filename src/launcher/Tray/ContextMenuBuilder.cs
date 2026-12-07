@@ -6,7 +6,8 @@
 //
 //   Daemon item  - one entry that toggles. Label is the ACTION to perform:
 //                  "启动后台 Daemon" when stopped, "关闭后台 Daemon" when running.
-//   config item  - opens the configuration window (ConfigHost\DshConfigHost.exe).
+//   config item  - opens the configuration window (<root>\confighost\DshConfigHost.exe).
+//                  Hidden entirely when that component is not installed (R3).
 //   dsh web item - ONE entry with three labels, each naming the action:
 //                    daemon running    -> "重启 dsh web"  (kill node once; the daemon
 //                                          then starts a fresh one)
@@ -664,6 +665,11 @@ namespace DshLauncher.Tray
                 _configWarning.Text = "配置异常: " + Truncate(cfg.LoadError, 64);
             }
 
+            // R3：配置窗口组件没装就**隐藏**「配置」项。
+            // 判据只有一处（TrayConfig.CanOpenConfigHost = 组件入口文件存在），
+            // 菜单不自己再算一遍 File.Exists —— 否则两处判据迟早会分叉。
+            _configItem.Visible = cfg.CanOpenConfigHost;
+
             // Idempotent: safe to reapply on every open.
             DarkMenuRenderer.Apply(_menu);
         }
@@ -779,8 +785,11 @@ namespace DshLauncher.Tray
             Report(_daemon.StartDshWeb());
         }
 
-        // 配置窗口需要安装根目录（用来定位 Config.ps1 与 autostart\ 里的快捷方式）。
-        // 它自己会按所在位置反推，托盘只需把根目录传过去即可。
+        // 配置窗口组件在 <root>\confighost\ 下，与托盘（<root>\launcher\）是兄弟目录，
+        // 所以这里必须传**真正的安装根**（cfg.Paths.InstallRoot），不能传 DaemonDirectory ——
+        // 旧布局两个组件同目录才碰巧能用。
+        // 组件缺失时 OpenConfigPage 返回降级提示；菜单项本身在 RefreshMenuState 里
+        // 已经按 cfg.CanOpenConfigHost 隐藏了，所以这条路径只在竞态（菜单打开后组件被删）下走到。
         private void OnConfig(object sender, EventArgs e)
         {
             TrayConfig cfg = TrayConfig.Load();
@@ -799,7 +808,7 @@ namespace DshLauncher.Tray
                 // 拿不到自身路径不影响打开页面，paths.js 里该项留空即可
             }
 
-            Report(ConfigPageLauncher.OpenConfigPage(cfg.DaemonDirectory, trayExe));
+            Report(ConfigPageLauncher.OpenConfigPage(cfg.Paths.InstallRoot, trayExe));
         }
         private void OnOpenLog(object sender, EventArgs e)
         {

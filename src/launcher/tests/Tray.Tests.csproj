@@ -21,5 +21,11 @@
       Tray.Tests（本文件）、ConfigHost.Tests、src/tools/pathprobe。
     -->
     <Compile Include="..\..\shared\PathResolver.cs" Link="PathResolver.cs" />
+    <!--
+      Task 8：TrayConfig 与 ShortcutSelfHeal 编成源文件副本（同程序集 -> internal 可见）。
+      这两个文件是 C# 5 语法（托盘由 csc.exe 编译），在 net8 下同样能编。
+    -->
+    <Compile Include="..\Tray\TrayConfig.cs" Link="TrayConfig.cs" />
+    <Compile Include="..\Tray\ShortcutSelfHeal.cs" Link="ShortcutSelfHeal.cs" />
   </ItemGroup>
 </Project>

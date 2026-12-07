@@ -75,6 +75,17 @@
 
 ## §1 主表（权威契约）
 
+### 1.0 当前测试基线（每轮改动后必须不低于此）
+
+| 套件 | 命令 | 断言数 |
+|---|---|---|
+| PowerShell | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1` | **542**（BuildRelease 68 / DaemonPaths 54 / Framework 40 / Layout 30 / PathParity 345 / Toolchain 5） |
+| 托盘 C# | `dotnet test src\launcher\tests\Tray.Tests.csproj` | **16** |
+| ConfigHost C# | `dotnet test src\confighost\tests\ConfigHost.Tests.csproj` | **30**（19 原有 + 11 路径） |
+| 页面逻辑 | `node --test src\tools\test-page-logic.mjs` | **16** |
+
+> 新增测试只会让数字变大。**任何一条变绿为红都是回归，必须修。**
+
 ### 1.1 路径规则的规范用例（所有实现必须逐字符合）
 
 | # | exeDir | dataDirOverride | 环境变量 | `<root>\data\` 存在 | → installRoot | → dataDir |
@@ -150,7 +161,7 @@ Get-TestSummary       ()                                           # @{Failures=
 | | `docs/path-rules.md` | §1.1 + §1.2 的成文表述 |
 | **T6** | `src/shared/PathResolver.cs` | 命名空间 `LauncherPaths`。**C# 5 语法**。`public static class PathResolver`：`const string DataDirEnvVar = "DSH_LAUNCHER_DATA"`、`ResolvedPaths Resolve(string exeDir)`、`ResolvedPaths Resolve(string exeDir, string dataDirOverride)`（后者**纯函数，不读环境变量**）。`public sealed class ResolvedPaths`：14 个 `public string` 属性，**setter 为 `internal set`** |
 | | `src/tools/pathprobe/` | `pathprobe <exeDir> [dataDirOverride]` → stdout 一行 JSON，字段名 = §1.2 的 14 个 |
-| **T7** | `scripts/tests/PathParity.Tests.ps1` | 对同一组 exeDir，断言 PS 与 C# 的 14 个字段逐一相等 |
+| **T7** | `scripts/tests/PathParity.Tests.ps1` | 对同一组输入，断言 PS 与 C# 的 **14 个字段逐一相等**。**345 条断言**。覆盖 F1–F6 + 尾斜杠 + 不存在盘符 override 等变体。需先有 `dist\tools\pathprobe\pathprobe.exe`（缺失时自动 `dotnet publish`） |
 | **T8** | `src/launcher/Tray/TrayConfig.cs` | `Paths`（`ResolvedPaths`）、`Load()`、`internal static TrayConfig Load(ResolvedPaths paths)`、`CanOpenConfigHost`（bool）、`HasDaemon`（bool）、`internal static string ResolveDaemonExe(ResolvedPaths paths, string jsonValue)`、`DaemonExePath`（**绝对路径，供启动进程用**）、`BuildJson` 写**相对路径**、`ToRelativeDaemonExe(paths, abs)` |
 | | `src/launcher/Tray/ShortcutSelfHeal.cs` | `internal static IList<string> EnsureAll(LauncherPaths.ResolvedPaths paths)` → 被修复的 `.lnk` 文件名列表（无则空表） |
 | | `ConfigPageLauncher.OpenConfigPage` | `(string installRoot, string trayExePath)`，`installRoot` = **真正的安装根**；`HostDirName = "confighost"`；组件缺失返回降级提示 |

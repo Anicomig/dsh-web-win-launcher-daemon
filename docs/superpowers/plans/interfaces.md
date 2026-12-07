@@ -1341,7 +1341,167 @@ Get-TestSummary       ()                                           # @{Failures=
 
 ### T10 记录（脚本层改造）
 
-_（待填写）_
+状态：完成
+提交：`4655dca` feat(scripts): move user data to data dir and adopt new layout
+　　　（本记录随下一个 docs 提交入库，与 T1–T9 记录同一约定）
+
+#### 与主表一致的部分
+
+`Get-Layout -Root <p> [-DataDir <p>]` → **22 个字段逐字符合 §1.5，顺序也一致**：
+
+```
+Root DataDir DaemonExe ConfigPs1 LogDir TrayDir TrayExe Json
+LauncherShortcut DaemonShortcut AutostartDir Vbs Shortcut TrayShortcut
+ConfigHostDir ConfigHostExe WwwRoot Template DefaultsJson BackupDir
+InstallJson PluginsDir
+```
+
+实测 `(@($layout.PSObject.Properties.Name)).Count = 22`，`-join ','` 与 §1.5 逐字相等（测试钉住）。
+`AutostartDir` = `TrayDir`；`LauncherShortcut` = `<root>\DshLauncher.lnk`；
+`DaemonShortcut` = `<root>\DshLauncherDaemon.lnk`；`Template` = `<root>\confighost\default-config.ps1`；
+`DefaultsJson` / `InstallJson` / `BackupDir` 在**数据目录**；`PluginsDir` = `<root>\plugins`：一致。
+
+| 主表 §1.3 T10 项 | 实际实现 | 一致 |
+|---|---|---|
+| `Get-DataDir -InstallRoot <p> [-Override <p>]` | 4 条优先级逐字：override → `DSH_LAUNCHER_DATA` → `<root>\data` **目录存在** → `%APPDATA%\DshLauncher` | ✅ |
+| `Get-Layout -Root <p> [-DataDir <p>]` | 22 字段（见上）；不给 `-DataDir` 时走 `Get-DataDir` | ✅ |
+| `Merge-ConfigFromOld -OldConfigPath -TemplatePath` → `@{Text;Merged;Undetected}` | 三键齐全；**MatchEvaluator**（非字符串替换） | ✅ |
+| `Write-JsonConfig -JsonPath -DaemonExePath -Port -InstallRoot` | `daemonExe` 写相对安装根；`openMode`/`edgeAppId` 一字未改地保留 | ✅ |
+| `Test-InstallIntegrity` 支持 `OK/INFO/WARN/FAIL` | 四级；`Show-Integrity` 扩展为四级（INFO 深灰） | ✅ |
+| `Install.ps1` `-Root -DataDir -Version -StartupDir`；写 `install.json` | 四个参数齐全；`install.json` UTF-8 **无 BOM** | ✅ |
+| `Uninstall.ps1` `-Root -DataDir -StartupDir -LocalAppDataDir -DryRun -Answer1/2/3 -ForceDeleteDir` | 全部保留，新增 `-DataDir`；第 [3] 段目标 = 整个数据目录；`$keep=@()` | ✅ |
+| `Fixed.ps1` / `Initialization.ps1` 适配新布局 | `Fixed` 备份到 `<data>\_backup`；`Initialization` 不再改 JSON 的 `daemonExe` | ✅ |
+
+**Step 3b（阻塞项）已修**：`$script:TemplateRelPath = 'confighost\default-config.ps1'`、
+`$script:DefaultsJsonRel = 'defaults.json'`；`Get-TemplatePath` 与
+`Write-DefaultsJsonFromTemplate` **都改为只接受 `-Layout`**（不再有 `-Root`）。
+测试断言 `Write-DefaultsJsonFromTemplate` 真的产出 `<data>\defaults.json` 且
+**不再**写到 `confighost\defaults.json`（防回归）。实测 smoke 里 `[页面] defaults.json 已按模板生成（15 项）`。
+
+**`Write-JsonConfig` 的两处调用点都补了 `-InstallRoot`**：
+- `_Common.ps1` `Invoke-Initialization` 第 2 步 → `-InstallRoot $Layout.Root`
+- `Fixed.ps1` `Fix-TrayJson` → `-InstallRoot $Layout.Root`
+
+**`Test-InstallIntegrity` 的 `daemonExe` 比较已改为两种形式都接受**（相对路径按 `$Layout.Root`
+解析后比，绝对路径原样比）。三条分支各有断言：相对 → OK、0.3.0 的绝对 → OK、指向别处 → FAIL。
+不做这个改动会永远 FAIL，`Install.ps1` 恒 exit 1。
+
+**`Install.ps1` 保留模板归一化（§0.19）**：配置由 `Invoke-Initialization` 的
+`Write-Utf8Bom ... ($r.Text -replace "`r`n", "`n")` 写出。实测 smoke：`BOM=True`、`CR count=0`、`LF=39`。
+
+#### 与主表不一致的部分（必须逐条列出）
+
+1. **`Get-TemplatePath` 的签名变了，且主表 §1.3 T10 没列它。**
+   B3 计划（`2026-12-04-installer.md:404`、`:547`）写的是 `Get-TemplatePath -Root <root>`。
+   **实际是 `Get-TemplatePath -Layout <layout>`**（返回 `$Layout.Template`）。这是计划
+   Step 3b 明确要求的（"改为 `-Layout`"），但与 B3 的调用方式冲突。
+   **建议 lead 更新 B3 计划 Task 3 Step 6 的调用为 `Get-TemplatePath -Layout (Get-Layout -Root $targetRoot)`**，
+   或在 §1.3 的 A2 行里把 `Get-TemplatePath` 的签名写成 `-Layout`。
+   同理 `Write-DefaultsJsonFromTemplate` 也**只接受 `-Layout`**（原 `-Root`）—— 主表完全没列这个函数。
+
+2. **`Install.ps1` 的 `-DataDir` 语义与 B3 计划有一处需要 lead 拍板的冲突。**
+   主表 §1.3 T10 与计划 Task 10 Step 6 都说「不给 `-DataDir` → `%APPDATA%\DshLauncher`；
+   给了 → 用它（并创建它）」。实际实现**严格走 `Get-DataDir`**，即：
+   `-DataDir` 为空时还会看 `DSH_LAUNCHER_DATA` 与 `<root>\data` 是否存在。
+   后果：**dev 树里如果不传 `-DataDir`，而 `<root>\data` 已存在，数据目录就是 `<root>\data`**
+   （这正是 spec §5.7 想要的 dev 隔离），而不是 APPDATA。只有「`<root>\data` 不存在且无环境变量」
+   才落到 APPDATA。我认为这符合 §1.1（数据目录优先级是全局规则，`Install` 不该是例外），
+   但**字面上与计划那句"不给 → APPDATA"不一致**。建议主表按 §1.1 表述为「不给 → 按 `Get-DataDir` 解析」。
+
+3. **`Uninstall.ps1` 的安全闸放在 `Get-DataDir` 之前，且 `-DataDir` 解析在闸之后。**
+   主表只要求「含安全闸，不像则 exit 2」。实现细节：闸只检查 `daemon\DshLauncherDaemon.exe`、
+   `launcher\DshLauncher.exe`、`uninstall.exe` 三个入口（与计划 Step 8 逐字一致）。
+   **副作用（下游需知）**：dev 树 `dist\dev-install\` 里既没有 `uninstall.exe` 也没有
+   `launcher\DshLauncher.exe` 时（只编译了 daemon）会被拒绝 —— 这是有意的保守行为。
+
+4. **`Install.ps1` 的 `install.json` 由 `Install.ps1` 自己写，没有用 `Write-InstallJson`。**
+   B3 计划 Task 2 要在 `_Common.ps1` 里新增 `Get-InstallJsonPath` / `Read-InstallJson` /
+   `Write-InstallJson`，并把 `Install.ps1` 改成调用它们。**T10 阶段这三个函数还不存在**（属 A2），
+   所以现在是内联 `[ordered]@{...} | ConvertTo-Json` + `Write-Utf8NoBom`。
+   **A2 落地时应把这段替换成 `Write-InstallJson`，删掉内联版本**，否则会有两份写入口
+   （违反"不产生第二份真相"）。字段名 `installRoot` / `version` / `components` / `installedAt`
+   与 B3 的 `Write-InstallJson` 契约逐字一致，替换是纯机械操作。
+
+5. **`Install.ps1` 额外加了插件提示**（`dsh plugin add "<plugins>\dsh-get-token-url"`），
+   这是 **B3 计划 Task 2 Step 4** 的内容，不是 T10 的。加的理由：`PluginsDir` 字段是 T10 新增的，
+   而安装脚本是唯一合适的提示位置；提前实现不影响 B3（B3 只需确认不再重复添加）。
+   同理 `components` 数组按入口文件判定时**包含 `plugins`**（B3 的测试断言 4 个组件，已对齐）。
+
+6. **`Get-AutostartShortcuts` 的 `Target` 语义未变**（daemon 那条指向 VBS，托盘那条指向 exe），
+   但新增了一个按 `Target` 前缀判定"归属组件"的逻辑（`Test-InstallIntegrity` 内部用），
+   用来在缺组件时把对应的自启源检查降级为 INFO。这是主表没覆盖的实现细节。
+
+#### 主表未覆盖但下游可能需要知道的
+
+- **新增公开函数 `Write-DaemonShortcut -Layout <layout>`**（`_Common.ps1`）：建/修根目录
+  `DshLauncherDaemon.lnk`（指向 `daemon\DshLauncherDaemon.exe`，`WindowStyle=1`）。
+  `Invoke-Initialization` 与 `Fixed.ps1` 的 `Fix-Shortcuts` 都会调用它 —— 现在安装会建
+  **4 个** `.lnk`（根目录 2 + `launcher\` 2），与 spec §5.6 的自愈清单一致。
+- **新增 `$script:DaemonShortcutName = 'DshLauncherDaemon.lnk'`**（`_Common.ps1` 顶部常量区）。
+- **`Resolve-TrayExe` 的 `dist\` 回退已删除**（主表 §1.3 T10 的括注要求）。函数仍在，
+  签名不变，只是恒返回 `<TrayDir>\DshLauncher.exe`。**下游不要再指望源码树的 `dist\` 回退**。
+- **`Get-DataDir` 的 override / 环境变量值按原样返回**（不 TrimEnd、不绝对化），
+  与 `PathResolver.Resolve(exeDir, dataDirOverride)` 的"verbatim"契约一致；
+  `$InstallRoot` 自身会被 `TrimEnd('\')`。**注意这与计划 Step 3 的示例代码不同**
+  （计划写的是 `$Override.TrimEnd('\')`）—— 我按 §1.1 + C# 侧的 parity 要求实现，
+  否则 `PathParity` 的带尾斜杠用例会分叉。`Get-Layout` 里 `$DataDir.TrimEnd('\')` 仍在
+  （布局字段统一无尾斜杠），两处不矛盾。
+- **`Test-InstallIntegrity` 的 `INFO` 级别不参与失败计数**，`Install.ps1` 只看 `FAIL`
+  决定 exit code（`$nf -gt 0 → exit 1`）。所以「只装 daemon」的安装根会 exit 0。
+- **`Show-Integrity` 会往 information 流写大量行**。测试里调用它要用 `6>$null` 否则
+  整张体检表会刷进测试日志（`Scripts.Tests.ps1` 已这么写）。
+- **`Uninstall.ps1` 的 `-DataDir` 是新增参数**（主表 §1.3 T10 行没列，但 §1.3 T10 的
+  `Uninstall.ps1` 签名里有 `-DataDir`）—— 已实现。
+- **`Install.ps1` 写 `install.json` 的位置在体检之前**（B3 计划要求），所以体检 FAIL
+  也一定留下安装记录。
+- **`$script:TemplateRelPath` / `$script:DefaultsJsonRel` 仍保留**（`Fixed.ps1` 的提示语已改用
+  `$Layout.Template`，但常量还在，作为"相对名"的文档）。它们**不得**再被用于拼路径。
+
+#### 验证证据（实际跑过的命令与输出）
+
+- **红灯（真实）**：`git stash` 掉 `_Common.ps1` 后
+  `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1 -Filter Scripts`
+  → `FAIL 测试文件抛出未捕获异常：Scripts.Tests.ps1 — The term 'Get-DataDir' is not recognized`，
+  `断言 1 条，失败 1 条`，**退出码 1**（不是假绿：异常被 runner 记成失败）
+- **绿灯**：同命令 → `断言 76 条，失败 0 条`，**退出码 0**
+- **全量 PS 回归**：`powershell ... -File scripts\tests\Run-Tests.ps1`
+  → `断言 618 条，失败 0 条`，**退出码 0**
+  （基线 542 → 618，**+76 全部来自新增的 `Scripts.Tests.ps1`**，其余 6 个文件一条未减：
+  BuildRelease 68 / DaemonPaths 54 / Framework 40 / Layout 30 / PathParity 345 / Toolchain 5）
+- **托盘 C#**：`dotnet test src\launcher\tests\Tray.Tests.csproj`
+  → `已通过! - 失败: 0，通过: 32，已跳过: 0，总计: 32`，**退出码 0**（与 §1.0 一致）
+- **ConfigHost C#**：`dotnet test src\confighost\tests\ConfigHost.Tests.csproj`
+  → `已通过! - 失败: 0，通过: 48，已跳过: 0，总计: 48`，**退出码 0**（与 §1.0 一致）
+- **页面逻辑**：`node --test src\tools\test-page-logic.mjs`
+  → `tests 16 / pass 16 / fail 0`，**退出码 0**
+- **端到端 smoke**（合成树 = `launcher\` + `confighost\{wwwroot,default-config.ps1}` + `daemon\` + `log\`；
+  模板原样复制 = CRLF）：
+  `Install.ps1 -Root <tmp>\install -DataDir <tmp>\data -StartupDir <tmp>\startup -Version 9.9.9`
+  → **退出码 0**，体检 21 项**全部 OK**（无 WARN 无 FAIL），并且：
+  - `install.json` 存在、**无 BOM**、内容
+    `{"installRoot":"<tmp>\\install","version":"9.9.9","components":["launcher","confighost","daemon"],"installedAt":"2026-12-07T18:39:23…"}`
+  - 配置 `DshLauncherDaemon_Config.ps1`：**BOM=True、CR=0、LF=39**（§0.19 的归一化生效）
+  - 根目录 `DshLauncher.lnk` → `<tmp>\install\launcher\DshLauncher.exe`
+  - 根目录 `DshLauncherDaemon.lnk` → `<tmp>\install\daemon\DshLauncherDaemon.exe`
+  - `launcher\LaunchDshLauncherDaemon.lnk` / `LaunchDshLauncher.lnk` 均生成
+  - 托盘 JSON：`"daemonExe": "daemon\\DshLauncherDaemon.exe"`（相对路径）
+  - `defaults.json` 生成在 `<tmp>\data\`（**证明 Step 3b 修好了**）
+  - **真机 `%APPDATA%\DshLauncher` 逐字节指纹不变**（`Get-FileHash` 逐文件比对 → `True`）
+  - 临时树已清理
+- **Uninstall 安全闸**（三道，`-DryRun` + 全部 `-Answer n`，**没有让任何东西被删**）：
+  1. `-Root <本仓库根>`（模拟从 `scripts\` 误启动）→ 打印
+     `拒绝删除：… 不像一个安装根（缺 daemon\DshLauncherDaemon.exe、launcher\DshLauncher.exe 与 uninstall.exe）。`
+     **退出码 2**；仓库根子项数 **14 → 14 不变**；`scripts\_Common.ps1` / `src\daemon\…ps1` / `.git` 全部仍在
+  2. `-Root <空临时目录>`（用户指错目录）→ 同样**退出码 2**，目录仍存在
+  3. 正例：`-Root <有 daemon\DshLauncherDaemon.exe 的合成根>` → 闸通过，**退出码 0**，
+     `-DryRun` 下安装树与数据目录都原封不动
+- **编码 / 行尾**：改动的 5 个 `.ps1` + 新建的 `Scripts.Tests.ps1` 全部
+  **UTF-8 带 BOM + CRLF**，`Parser::ParseFile` 逐个 `PARSE OK`（§0.1 / §0.8）。
+  过程中踩到一次真实事故并已修复：`edit` 工具写文件会**丢 BOM**，导致
+  `_Common.ps1` 在 PS 5.1 下 `ParseException`（"Missing closing '}'"）+ 中文乱码 ——
+  **每次用 `edit` 改完 `.ps1` 都必须重写 BOM**。
+- `git log --oneline -1` → `4655dca feat(scripts): move user data to data dir and adopt new layout`
+- `git status --short`（提交后）→ 工作区干净（仅剩本 docs 记录待提交）
 
 ---
 

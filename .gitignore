@@ -68,6 +68,7 @@ dsh-web-launcher-daemon/
 # 重构后的构建产物
 dist/
 tools/innosetup/
+tools/downloads/
 
 # 新布局的运行产物
 src/daemon/DshLauncherDaemon.exe

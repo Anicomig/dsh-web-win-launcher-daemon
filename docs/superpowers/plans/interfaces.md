@@ -1710,6 +1710,57 @@ _（B0–B2 已全部完成，B3 从这里开始）_
 
 ---
 
+### A1 记录（Inno Setup 装进工作区）
+
+状态：完成
+提交：（见本次 commit）
+
+#### 与主表一致的部分
+- 安装在 `tools/innosetup/`，**不入 git**（`.gitignore` 已含 `tools/innosetup/` 与 `tools/downloads/`）
+- `iscc.exe` 位于 `tools/innosetup/ISCC.exe` —— 与 `build/Check-Toolchain.ps1` 的查找路径一致
+- 下载用 aria2 CLI（`download-aria2-cli` 技能的 `aria2cli.py`），带 `--sha256` 校验
+
+#### 与主表不一致的部分（必须逐条列出）
+- **版本从 6.7.3 改为 6.7.4**：6.7.3 已从官方下载页下架
+  （`files.jrsoftware.org/is/6/innosetup-6.7.3.exe` 返回 404）。6.7.4 同为 6.x，
+  本计划用到的指令（Uninstallable / CreateUninstallRegKey / PrivilegesRequired /
+  Components + iscustom / CurUninstallStepChanged）在 6.x 内语义一致。
+  **未选 7.1.1**：7.x 改了 32/64 位注册表视图与类型库注册规则，会让已核对的 [Registry] 行为变化。
+- **下载源从 jrsoftware.org 改为 GitHub Releases**：
+  https://github.com/jrsoftware/issrc/releases/download/is-6_7_4/innosetup-6.7.4.exe
+  （`files.jrsoftware.org/is/6/` 只托管 `.issig`，不托管 exe）。
+
+#### 主表未覆盖但下游可能需要知道的
+1. **官方 SHA-256 与大小（6.7.4）**：
+   - sha256 = a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c
+   - size   = 10604576
+   - 来源：`https://files.jrsoftware.org/is/6/innosetup-6.7.4.exe.issig` 的 `file-hash` / `file-size` 行
+   - 三方验证全通过：复算哈希匹配、大小匹配、Authenticode `Valid`（`CN=Pyrsys B.V.`）
+2. **`Languages\ChineseSimplified.isl` 不在安装包里**（A6 的硬前置）：
+   Inno 只随附 29 种语言，**不含简体中文**。已从官方仓库补装：
+   https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/ChineseSimplified.isl
+   （6.5.0+，UTF-8，`LanguageName=简体中文`，`LanguageID=$0804`，`LanguageCodePage=936`）。
+   **换机器 / CI 时必须重新补这一步**，否则 `.iss` 的
+   `MessagesFile: "compiler:Languages\ChineseSimplified.isl"` 会编译失败。
+3. **`.iss` 关键语法已实测通过**（用 `iscc` 编出一个 2.1 MB 的 Setup.exe，exit 0）：
+   - GUID 花括号转义写成 `AppId={{D5A7...}}`（`{{` = 字面 `{`，`}}` = 字面 `}`）
+   - `[Languages]` + 中文 `.isl` 可正常加载
+   - `[CustomMessages]` 的换行是 `%n`、占位符是 `%1`（写成 `\n` / `{1}` 会失败）
+4. **安装后的目录占用**：`tools/innosetup` 32.6 MB，`tools/downloads` 10.1 MB（均被忽略）。
+
+#### 验证证据（实际跑过的命令与输出）
+- `aria2cli.py check` 两个 URL → jrsoftware 404、GitHub `ok:true`
+- `aria2cli.py dl ... --sha256 a5499293...` → `completed`，`bytes=10604576`，exit 0
+- `Get-FileHash` 复算 → 与官方一致；`Get-AuthenticodeSignature` → `Valid` / `CN=Pyrsys B.V.`
+- 静默安装 `/SP- /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER /DIR=...` → exit 0
+- `ISCC.exe` → `Inno Setup 6 Command-Line Compiler`
+- **编译冒烟**：含 GUID 转义 + 中文 [Languages] + [CustomMessages] %n/%1 的 .iss
+  → `Successful compile (1.047 sec)`，产物 2096559 bytes，exit 0
+- `build\Check-Toolchain.ps1` → 四项全 `OK`（dotnet / csc / ps2exe / **iscc**），exit 0
+- `git check-ignore` → `tools/innosetup/` 与 `tools/downloads/` 均生效
+
+---
+
 ## §3 B0–B2 完结状态（2026-12-07）
 
 **11 个任务全部完成，704 + 32 + 48 + 16 断言全绿。**

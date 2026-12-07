@@ -77,6 +77,38 @@ if (Test-Path -LiteralPath $isccExe) {
     Write-Missing 'iscc' 'run: build\Install-InnoSetup.ps1'
 }
 
+# --- 仓库目录的完整性级别 ---
+#
+# 这不是可有可无的检查：仓库所在的父目录（F:\...\projectForDP）带 **Low** 标签，
+# 而新建的子目录会**继承**它。Low 进程读不到 Medium 目录下的新子目录，于是
+# .NET 的 Directory.Exists(<临时目录>\...\data) 返回 false —— 数据目录判定
+# 回退到 APPDATA，PathParity 会出现 28 条**假失败**。
+#
+# 症状识别：同一份 dll，用 `xxx.exe` 启动与用 `dotnet xxx.dll` 启动结果不同。
+#
+# 修复：对仓库**递归**设一次（/T 会连子目录一起改，且以后新建的子目录会继承 Medium）：
+#   icacls "<repo>" /setintegritylevel "(OI)(CI)Medium" /T /C
+$repoLabel = $null
+try {
+    $acl = Get-Acl -LiteralPath $RepoRoot -ErrorAction Stop
+    $sddl = $acl.Sddl
+    if ($sddl -match 'D:AI\([A-Z]*\)\(OI\)\(CI\)') { $repoLabel = 'High' }
+    elseif ($sddl -match 'D:AI\([A-Z]*\)\(OI\)\(CI\)') { $repoLabel = 'Medium' }
+} catch { }
+
+# 直接问系统：读标签比解析 SDDL 可靠
+$label = $null
+try {
+    $out = & icacls $RepoRoot 2>&1 | Out-String
+    if ($out -match 'Mandatory Label\\(\w+) Mandatory Level') { $label = $Matches[1] }
+} catch { }
+
+if ($label -and ($label -ne 'Medium') -and ($label -ne 'High')) {
+    Write-Missing 'integrity' ("仓库完整性级别是 {0}，会让 .NET 的 Directory.Exists 在临时目录下失败（PathParity 假失败）。修复: icacls `"{1}`" /setintegritylevel `"(OI)(CI)Medium`" /T /C" -f $label, $RepoRoot)
+} else {
+    Write-Ok 'integrity' ("{0} ({1})" -f $(if ($label) { $label } else { 'unknown' }), $RepoRoot)
+}
+
 # 一次报全：有任一缺失才以 1 退出
 if ($missing.Count -gt 0) {
     exit 1

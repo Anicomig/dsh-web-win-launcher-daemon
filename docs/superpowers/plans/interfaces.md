@@ -79,6 +79,16 @@
     下游不要拿 `DaemonDirectory` 当"安装根"或当"daemonExe 的目录"用。
 17. **`TrayConfig.BuildJson` 已改为 `internal static BuildJson(ResolvedPaths paths, ...)`**
     （首参 `ResolvedPaths`，为让 `daemonExe` 能相对化）。它是托盘 JSON 的唯一写入口。
+18. **`--selftest` 在"配置文件不存在"时必须给出可读结论，不得崩溃**（2026-12-07 lead 实测并修复）：
+    `Bridge` 的方法在失败时返回 `{ok:false, message}`，**不含**成功时才有的字段
+    （如 `ReadConfig` 的 `text` / `GetAutostart` 的 `states`）。
+    直接 `GetProperty("text")` 会抛 `KeyNotFoundException`，让整份自检在打印任何一行前崩溃。
+    规则：**凡读桥返回的 JSON，一律先 `TryGetProperty`，缺失时记 FAIL 并继续**。
+    `SelfTest` 现在会在 `!AppEnv.ConfigExists` 时记一条 FAIL + SKIP 后续依赖段并正常退出。
+19. **`default-config.ps1` 模板本身是 CRLF**；真实 `Install` 会把它归一成 **LF + UTF-8 BOM**
+    再写到数据目录。若你手工复制模板当配置来测（会踩"配置文件是 LF"这条自检），
+    必须自己归一：`($tpl -replace "`r`n", "`n")` 后用 `UTF8Encoding($true)` 写。
+    **T10 的 `Install.ps1` 必须保留这个归一化**，否则自检的 LF 断言会失败。
 
 ---
 
@@ -90,7 +100,7 @@
 |---|---|---|
 | PowerShell | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1` | **542**（BuildRelease 68 / DaemonPaths 54 / Framework 40 / Layout 30 / PathParity 345 / Toolchain 5） |
 | 托盘 C# | `dotnet test src\launcher\tests\Tray.Tests.csproj` | **32**（16 路径 + 8 TrayConfig + 5 ShortcutSelfHeal + 3 ComponentPresence） |
-| ConfigHost C# | `dotnet test src\confighost\tests\ConfigHost.Tests.csproj` | **30**（19 原有 + 11 路径） |
+| ConfigHost C# | `dotnet test src\confighost\tests\ConfigHost.Tests.csproj` | **48**（19 原有 + 11 路径 + 18 T9 AppEnv） |
 | 页面逻辑 | `node --test src\tools\test-page-logic.mjs` | **16** |
 
 > 新增测试只会让数字变大。**任何一条变绿为红都是回归，必须修。**

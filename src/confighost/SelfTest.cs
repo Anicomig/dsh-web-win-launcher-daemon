@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -58,10 +58,28 @@ namespace ConfigHost
 
             var b = new HostBridge(null);
 
+            // ---- 后续断言的前提：配置文件必须存在 ----
+            //
+            // 自检要在"任何机器状态"下给出可读的结论，而不是抛异常。Task 9 之后
+            // 配置住在数据目录（%APPDATA%\DshLauncher），一台**全新机器**上它还不存在
+            // —— 此时 ReadConfig 返回 {ok:false, message:...}，若直接 GetProperty("text")
+            // 就抛 KeyNotFoundException，整份自检在打印任何一行之前崩溃（实测）。
+            //
+            // 这里显式区分"没装/没配置"和"配置有问题"：前者是所有后续断言的前提缺失，
+            // 记一条 FAIL 并跳过依赖它的段落；后者才是真正的失败。
+            if (!AppEnv.ConfigExists)
+            {
+                T("★ 配置文件存在（自检前提）", false,
+                  "找不到 " + AppEnv.ConfigFile + " —— 请先运行 Install（它会用默认模板生成本机配置）");
+                Lines.Add("SKIP  依赖配置文件的自检段落（配置不存在）");
+                Emit();
+                return _fail == 0 ? 0 : 1;
+            }
+
             // ---- 读配置：必须与磁盘逐字符一致 ----
             var read = JsonDocument.Parse(b.ReadConfig()).RootElement;
             T("ReadConfig ok", read.GetProperty("ok").GetBoolean());
-            var text = read.GetProperty("text").GetString();
+            var text = read.TryGetProperty("text", out var textEl) ? textEl.GetString() : null;
             bool bom;
             var disk = ConfigEditor.ReadFile(AppEnv.ConfigFile, out bom);
             T("ReadConfig 文本与磁盘逐字符一致", text == disk,
@@ -113,25 +131,35 @@ namespace ConfigHost
             else
             {
                 T("GetDefaults 缺失时友好失败", !def.GetProperty("ok").GetBoolean());
+                var defMsg = def.TryGetProperty("message", out var dm) ? (dm.GetString() ?? "") : "";
                 T("GetDefaults 缺失时给出可操作提示",
-                  def.GetProperty("message").GetString().Contains("Install.cmd"),
-                  def.GetProperty("message").GetString());
+                  defMsg.Contains("Install"), defMsg);
             }
 
             // ---- GetAutostart 结构 ----
             var st = JsonDocument.Parse(b.GetAutostart()).RootElement;
-            T("GetAutostart ok", st.GetProperty("ok").GetBoolean());
-            var states = st.GetProperty("states");
-            T("GetAutostart 含 daemon 与 tray",
-              states.TryGetProperty("daemon", out _) && states.TryGetProperty("tray", out _));
-            bool shapeOk = true; string detail = "";
-            foreach (var key in new[] { "daemon", "tray" })
+            bool stOk = st.TryGetProperty("ok", out var stOkEl) && stOkEl.GetBoolean();
+            T("GetAutostart ok", stOk);
+            // ok=false 时只返回 {ok,message}，没有 states —— 直接 GetProperty 会抛
+            // KeyNotFoundException 让整份自检崩溃（实测）。缺失时记为失败并继续。
+            if (!st.TryGetProperty("states", out var states))
             {
-                if (!states.TryGetProperty(key, out var s)) continue;
-                var sv = s.TryGetProperty("state", out var p) ? p.GetString() : null;
-                if (sv != "on" && sv != "off" && sv != "error") { shapeOk = false; detail = key + "=" + sv; }
+                var stMsg = st.TryGetProperty("message", out var sm) ? (sm.GetString() ?? "") : "";
+                T("GetAutostart 含 states 字段", false, stMsg);
             }
-            T("GetAutostart 状态值合法", shapeOk, detail);
+            else
+            {
+                T("GetAutostart 含 daemon 与 tray",
+                  states.TryGetProperty("daemon", out _) && states.TryGetProperty("tray", out _));
+                bool shapeOk = true; string detail = "";
+                foreach (var key in new[] { "daemon", "tray" })
+                {
+                    if (!states.TryGetProperty(key, out var s)) continue;
+                    var sv = s.TryGetProperty("state", out var p) ? p.GetString() : null;
+                    if (sv != "on" && sv != "off" && sv != "error") { shapeOk = false; detail = key + "=" + sv; }
+                }
+                T("GetAutostart 状态值合法", shapeOk, detail);
+            }
 
             // ---- DaemonController 只 Probe，绝不 Restart（那会动用户进程）----
             var pr = DaemonController.Probe();
@@ -160,6 +188,17 @@ namespace ConfigHost
             Console.WriteLine("===== " + _pass + " 通过 / " + _fail + " 失败 =====");
             try { Console.Out.Flush(); } catch { }
             return _fail == 0 ? 0 : 1;
+        }
+
+        /// <summary>
+        /// 打印累积的行并给出退出码。与正常结尾的打印逻辑同源 ——
+        /// 提前返回（例如配置文件不存在）也必须给出完整、可读的结论。
+        /// </summary>
+        private static void Emit()
+        {
+            foreach (var l in Lines) Console.WriteLine(l);
+            Console.WriteLine("===== " + _pass + " 通过 / " + _fail + " 失败 =====");
+            try { Console.Out.Flush(); } catch { }
         }
 
         private static bool Ok(string json)

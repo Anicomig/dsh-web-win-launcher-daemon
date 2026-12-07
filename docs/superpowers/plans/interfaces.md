@@ -47,6 +47,10 @@
    > 用 `dotnet xxx.dll` 启动得到正确值 —— 这不是代码问题，是完整性级别。
    > 把产物复制到 `%TEMP%` 下运行就正常，也是同一征兆。
    修复：对**每个检出**（主检出 + 各 worktree）都执行一次上面那条 `icacls`。
+   > **必须带 `/T` 递归**：`icacls <path> /setintegritylevel "(OI)(CI)Medium" /T /C`
+   > —— 不带 `/T` 的话，**已存在的子目录仍是 Low**，而**新建的子目录会继承父目录的 Low**。
+   > 本项目在 2026-12-07 踩了两次同样的坑（主检出一次、新建 dist\tmp 目录一次）。
+   > `build\Check-Toolchain.ps1` 现在会报告这项（`OK: integrity — Medium (...)`）。
    迁移到新机器 / 新克隆后要重做。
 
 7. **`src/launcher/build.cmd` 编译完必须 `icacls <exe> /setintegritylevel Medium`** ——
@@ -122,7 +126,7 @@
 
 | 套件 | 命令 | 断言数 |
 |---|---|---|
-| PowerShell | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1` | **752**（BuildRelease 71 / DaemonPaths 54 / E2E 83 / Framework 40 / InstallJson 13 / Layout 30 / Migrate 35 / PathParity 345 / Scripts 76 / Toolchain 5） |
+| PowerShell | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1` | **778**（BuildRelease 71 / DaemonPaths 54 / E2E 83 / Framework 40 / InstallJson 13 / Layout 30 / Migrate 35 / PathParity 345 / Scripts 76 / Toolchain 5 / UninstallCarrier 26） |
 | 托盘 C# | `dotnet test src\launcher\tests\Tray.Tests.csproj` | **32**（16 路径 + 8 TrayConfig + 5 ShortcutSelfHeal + 3 ComponentPresence） |
 | ConfigHost C# | `dotnet test src\confighost\tests\ConfigHost.Tests.csproj` | **48**（19 原有 + 11 路径 + 18 T9 AppEnv） |
 | 页面逻辑 | `node --test src\tools\test-page-logic.mjs` | **16** |
@@ -1998,6 +2002,74 @@ function Write-InstallJson {
 - 旧配置的 `9999` / `D:\my\node.exe` / `C:\Users\me\.dsh` 全部存活；无 `__DETECT_*__` 残留
 - 托盘 JSON 的 `openMode: app` / `edgeAppId` / `webPort: 3081` 全部保留，
   `daemonExe` 改写为 `daemon\DshLauncherDaemon.exe`
+
+
+### A4 记录（uninstall.exe 载体）
+
+状态：完成
+提交：`a4dc0a1` feat(installer): add uninstall.exe carrier that runs the PS uninstaller
+
+#### 与主表一致的部分
+- 命令行契约：
+  - `uninstall.exe`（无参数）-> 完整卸载流程
+  - `uninstall.exe --self-test` -> 只准备并打印 4 行 `KEY=VALUE`，**不删任何东西**，退出 0
+  - `uninstall.exe --install-root <p> --parent-pid <pid>` -> 内部重启模式，不面向用户
+  - 其它参数 -> 打印用法，退出 `2`
+  - 正常卸载 -> **透传** `Uninstall.ps1` 的退出码
+- 两段式流程：第 1 段把自己拷到临时目录、拉起副本、立刻退出 0；第 2 段等父进程退出、
+  释放 ps1、跑 powershell、透传退出码、安排延迟删除临时目录。
+- 释放内嵌资源时**复制原始字节**，与源文件逐字节一致（已用 SHA-256 验证）。
+- powershell 用 `UseShellExecute = false` 且**不重定向输出**（三段式问答要看得见）。
+- 产物落在 `dist\release\uninstall.exe`（33.5 MB 自包含单文件），`.iss` 的 `[Files]` 可引用。
+
+#### 与主表不一致的部分（必须逐条列出）
+- **新增 `--temp-dir` 参数**（内部用 + 测试用）：第 1 段与第 2 段必须用**同一个**临时目录，
+  靠它传递；测试也需要指定一个本机可写的位置。
+- **临时目录改为多候选 + 探针验证**，不再固定用 `%TEMP%\DshLauncherUninstall`：
+  候选顺序 = ① 安装根的**父目录** ② `%TEMP%` ③ `%LOCALAPPDATA%` ④ `%TEMP%`/`%TMP%`
+  ⑤ `%USERPROFILE%\AppData\Local` ⑥ `%SystemRoot%\Temp`；
+  每个候选都要**写探针文件**确认可写（`CreateDirectory` 可能"成功"但不可写）。
+  理由见下"主表未覆盖"第 1、2 条。
+- **`GetFolderPath` 一律不用**：`SpecialFolder.LocalApplicationData` / `SpecialFolder.System`
+  在**单文件发布**下实测会返回**空串**，导致 `Path.Combine("", name)` 得到**相对路径**
+  ——相对路径的临时目录会建在当前工作目录里，卸载时清不掉。
+  改用环境变量（`LOCALAPPDATA` / `TEMP` / `TMP` / `USERPROFILE` / `SystemRoot`）拼。
+
+#### 主表未覆盖但下游（A5 / A6）需要知道的
+1. **.NET 8 的 `Directory.CreateDirectory` 在本机会抛 UnauthorizedAccessException**：
+   它会沿路径向上遍历并访问祖先目录的属性，而 `%LOCALAPPDATA%` 所在的 `AppData`
+   目录 ACL 禁止枚举（实测 `%LOCALAPPDATA%\Temp\...`、`%USERPROFILE%\Documents\...`
+   、`%SystemRoot%\Temp\...` 全部失败，PowerShell 的 `New-Item` 却正常）。
+   **载体必须有多候选回退**，不能只认 `%TEMP%`。
+2. **临时目录不能落在安装根里面**：卸载要删整个安装根，而载体自己就在临时目录里。
+   所以放在**安装根的父目录**（`TempDirBesideInstallRoot`）。
+3. `Check-Toolchain.ps1` 新增第 5 项 **`integrity`**：报告仓库目录的完整性级别。
+   Low 标签会让 .NET 的 `Directory.Exists` 在 `%TEMP%` 下失败，
+   表现为 PathParity **28 条假失败**（同一份 dll，`xxx.exe` 与 `dotnet xxx.dll` 结果不同）。
+   修复：`icacls "<repo>" /setintegritylevel "(OI)(CI)Medium" /T /C`（**必须带 /T** ——
+   不带的话已有子目录还是 Low，新建子目录也会继承 Low）。
+4. **测试里 `&` 调用退出码非零的 exe 会抛 NativeCommandError**，
+   在 `Run-Tests.ps1` 的 `ErrorActionPreference=Stop` 下会中断整个测试文件。
+   测"退出码非零"的场景要用 `cmd /c`。
+5. **测载体时临时目录要放在仓库内**（`dist\tmp\...`），不能用 `%TEMP%` ——
+   见第 1 条。
+
+#### 验证证据（实际跑过的命令与输出）
+- `dotnet publish` -> exit 0；`dist\release\uninstall.exe` = 35115271 bytes
+- `--self-test` -> 打印 4 行，exit 0，路径全是**绝对路径**：
+  ```
+  TEMP=F:\...\dist\DshLauncherUninstall
+  UNINSTALL_PS1=F:\...\dist\DshLauncherUninstall\Uninstall.ps1
+  COMMON_PS1=F:\...\dist\DshLauncherUninstall\_Common.ps1
+  COMMAND="C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File ... -Root ...
+  ```
+- **逐字节一致**：释放出的 `Uninstall.ps1` / `_Common.ps1` 与 `scripts\` 里的源文件
+  SHA-256 完全相同；前 3 字节 `239 187 191`，**无双 BOM**
+- 未知参数 -> exit **2** 且打印 `usage:`
+- `--temp-dir` 缺参数 -> exit **2**
+- `Run-Tests.ps1 -Filter UninstallCarrier` -> **26 条断言，0 失败**
+- 全量 `Run-Tests.ps1` -> **778 条断言，0 失败**
+- Tray 32 / ConfigHost 48 / node 16 -> 全绿
 
 ---
 

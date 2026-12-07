@@ -23,6 +23,12 @@
     <Compile Include="..\ConfigEditor.cs" Link="ConfigEditor.cs" />
     <Compile Include="..\FolderTarget.cs" Link="FolderTarget.cs" />
     <!--
+      T9: AppEnv 只依赖 PathResolver 与 BCL（不碰 WebView2/WinForms），所以可以像
+      ConfigEditor 一样单文件链进来，直接断言它的转发关系与 daemonExe 相对化规则。
+      AppEnv 是 internal，链进来后与测试同程序集，可见性天然满足。
+    -->
+    <Compile Include="..\AppEnv.cs" Link="AppEnv.cs" />
+    <!--
       PS 与 C# 共用的唯一路径实现（T6）。pathprobe 与 Tray.Tests 编译的是同一个文件；
       不要复制一份进来，否则三处会各自漂移。
     -->

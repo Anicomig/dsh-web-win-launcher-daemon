@@ -32,6 +32,15 @@
   </ItemGroup>
   <ItemGroup>
     <!--
+      Task 9: AppEnv resolves every path through the ONE shared implementation.
+      It lives outside this project directory, so the globs above do not reach it;
+      compile it in by link. The tray exe (csc) and pathprobe compile the same file —
+      never copy it here, or the three copies will drift.
+    -->
+    <Compile Include="..\shared\PathResolver.cs" Link="PathResolver.cs" />
+  </ItemGroup>
+  <ItemGroup>
+    <!--
       tests\ is now a subdirectory of this project, so the SDK's default **\*.cs
       glob would compile the xUnit test files into the host exe (CS0246: Fact /
       Theory not found). Keep the test project's sources out of the host build.

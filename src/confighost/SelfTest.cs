@@ -38,6 +38,23 @@ namespace ConfigHost
             T("AppEnv.configFile 存在", AppEnv.ConfigExists, AppEnv.ConfigFile);
             T("AppEnv.startupDir 非空", !string.IsNullOrEmpty(AppEnv.StartupDir), AppEnv.StartupDir);
             T("AppEnv.hostVersion 非空", !string.IsNullOrEmpty(AppEnv.HostVersion), AppEnv.HostVersion);
+            // 新布局（Task 9）：配置/默认值/托盘 JSON/备份都在**数据目录**，
+            // daemon exe 在安装根的 daemon\ 下，自启 .lnk 源在安装根的 launcher\ 下。
+            // 断言只比较"由 Paths 派生"的关系，不写死盘符或目录名。
+            T("AppEnv.Paths 非空", AppEnv.Paths != null);
+            T("AppEnv.dataDir 非空", !string.IsNullOrEmpty(AppEnv.Paths.DataDir), AppEnv.Paths.DataDir);
+            T("AppEnv.configFile 在数据目录",
+              Path.GetDirectoryName(AppEnv.ConfigFile) == AppEnv.Paths.DataDir, AppEnv.ConfigFile);
+            T("AppEnv.defaultsPath 在数据目录",
+              Path.GetDirectoryName(AppEnv.DefaultsPath) == AppEnv.Paths.DataDir, AppEnv.DefaultsPath);
+            T("AppEnv.trayJsonPath 在数据目录",
+              Path.GetDirectoryName(AppEnv.TrayJsonPath) == AppEnv.Paths.DataDir, AppEnv.TrayJsonPath);
+            T("AppEnv.backupDir 在数据目录",
+              Path.GetDirectoryName(AppEnv.BackupDir) == AppEnv.Paths.DataDir, AppEnv.BackupDir);
+            T("AppEnv.daemonExe 在 daemon 目录",
+              Path.GetDirectoryName(AppEnv.DaemonExe) == AppEnv.Paths.DaemonDir, AppEnv.DaemonExe);
+            T("AppEnv.autostartSrcDir 是 launcher 目录",
+              AppEnv.AutostartSrcDir == AppEnv.Paths.LauncherDir, AppEnv.AutostartSrcDir);
 
             var b = new HostBridge(null);
 
@@ -127,9 +144,17 @@ namespace ConfigHost
                 || (cfgBefore != null && cfgAfter != null && cfgBefore.Length == cfgAfter.Length
                     && !cfgBefore.Where((x, i) => x != cfgAfter[i]).Any());
             T("★ 自检全程未改动配置文件", unchanged);
-            T("★ 自检未留下临时写入文件",
-              !Directory.GetFiles(AppEnv.InstallRoot, "*.tmp-*").Any(),
-              string.Join(",", Directory.GetFiles(AppEnv.InstallRoot, "*.tmp-*")));
+            // 原子写（ConfigEditor.WriteFileAtomically / SetOpenMode）的临时文件落在
+            // **目标文件所在目录**，而配置与托盘 JSON 现在都在数据目录 —— 旧断言查
+            // 安装根已经查错了地方（Task 9 修正）。两个目录都查，任一有残留即失败。
+            var tmpDirs = new[] { AppEnv.Paths.DataDir, AppEnv.InstallRoot };
+            var leftovers = new List<string>();
+            foreach (var d in tmpDirs)
+            {
+                if (string.IsNullOrEmpty(d) || !Directory.Exists(d)) continue;
+                foreach (var f in Directory.GetFiles(d, "*.tmp-*")) leftovers.Add(f);
+            }
+            T("★ 自检未留下临时写入文件", leftovers.Count == 0, string.Join(",", leftovers));
 
             foreach (var l in Lines) Console.WriteLine(l);
             Console.WriteLine("===== " + _pass + " 通过 / " + _fail + " 失败 =====");

@@ -109,10 +109,15 @@ namespace ConfigHost
                 case "--print-env":
                     Console.WriteLine("installRoot=" + AppEnv.InstallRoot);
                     Console.WriteLine("hostDir=" + AppEnv.HostDir);
+                    Console.WriteLine("dataDir=" + AppEnv.Paths.DataDir);
                     Console.WriteLine("configFile=" + AppEnv.ConfigFile);
                     Console.WriteLine("configExists=" + AppEnv.ConfigExists);
                     Console.WriteLine("startupDir=" + AppEnv.StartupDir);
                     Console.WriteLine("defaultsPath=" + AppEnv.DefaultsPath);
+                    Console.WriteLine("trayJsonPath=" + AppEnv.TrayJsonPath);
+                    Console.WriteLine("backupDir=" + AppEnv.BackupDir);
+                    Console.WriteLine("daemonExe=" + AppEnv.DaemonExe);
+                    Console.WriteLine("autostartSrcDir=" + AppEnv.AutostartSrcDir);
                     Console.WriteLine("hostVersion=" + AppEnv.HostVersion);
                     return true;
             }
@@ -236,22 +241,11 @@ namespace ConfigHost
         {
             try
             {
-                // 不要依赖 AppEnv.InstallRoot：Debug 产物在 src\bin\Debug\... 下，
-                // 反推出来的安装根是错的。这里按「向上找 ConfigHost 这一层」来定位。
-                string dir = AppContext.BaseDirectory.TrimEnd('\\');
-                string cfg = null;
-                for (int up = 0; up < 6 && dir != null; up++)
-                {
-                    string parent = System.IO.Path.GetDirectoryName(dir);
-                    if (parent == null) break;
-                    if (string.Equals(System.IO.Path.GetFileName(dir), "ConfigHost", StringComparison.OrdinalIgnoreCase))
-                    {
-                        cfg = System.IO.Path.Combine(parent, "DshLauncherDaemon_Config.ps1");
-                        break;
-                    }
-                    dir = parent;
-                }
-                if (cfg == null || !System.IO.File.Exists(cfg)) return 0;
+                // 配置文件在**数据目录**里，AppEnv.ConfigFile 就是完整路径
+                // （PathResolver 决定）。旧实现向上找名为 "ConfigHost" 的目录再取
+                // 上一级；目录已改名 confighost，那段循环只会静默找不到 —— 已删除（Task 9）。
+                string cfg = AppEnv.ConfigFile;
+                if (string.IsNullOrEmpty(cfg) || !System.IO.File.Exists(cfg)) return 0;
 
                 string text = System.IO.File.ReadAllText(cfg, new System.Text.UTF8Encoding(false));
                 var m = System.Text.RegularExpressions.Regex.Match(

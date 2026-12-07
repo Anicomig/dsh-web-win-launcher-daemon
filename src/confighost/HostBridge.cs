@@ -191,7 +191,7 @@ namespace ConfigHost
         {
             try
             {
-                var dir = Path.Combine(AppEnv.InstallRoot, "_backup",
+                var dir = Path.Combine(AppEnv.BackupDir,
                     DateTime.Now.ToString("yyyyMMdd-HHmmss") + "-config-before-write");
                 Directory.CreateDirectory(dir);
                 var dst = Path.Combine(dir, AppEnv.ConfigFileName);
@@ -359,16 +359,19 @@ namespace ConfigHost
         // ---------------- 12. 打开方式（存 DshLauncher.json） ----------------
 
         /// <summary>
-        /// 「打开方式」不放在 DshLauncherDaemon_Config.ps1 里，而是存
-        /// DshLauncher\DshLauncher.json —— 两个原因：
+        /// 「打开方式」不放在 DshLauncherDaemon_Config.ps1 里，而是存托盘 JSON
+        /// DshLauncher.json —— 两个原因：
         ///  1. 它只影响托盘怎么打开网页，守护进程根本不关心；
         ///  2. ps1 的写入是"外科手术式替换已存在行"，字段不在文件里就会被静默跳过，
         ///     而 JSON 是托盘的完整配置，写入必然是新增/替换，不存在跳过。
         /// 切换后立即落盘，不需要点保存。
+        ///
+        /// 文件位置由 PathResolver 决定：&lt;数据目录&gt;\DshLauncher.json
+        /// （发行版 = %APPDATA%\DshLauncher\，dev 树 = &lt;安装根&gt;\data\）。
         /// </summary>
         private static string JsonConfigPath()
         {
-            return Path.Combine(AppEnv.InstallRoot, "DshLauncher", "DshLauncher.json");
+            return AppEnv.TrayJsonPath;
         }
 
         /// <summary>读当前的打开方式与 app-id（供页面初始化）。</summary>
@@ -417,14 +420,25 @@ namespace ConfigHost
 
                 string path = JsonConfigPath();
                 string dir = Path.GetDirectoryName(path);
+                // 托盘 JSON 现在在**数据目录**里（发行版是 %APPDATA%\DshLauncher\，dev 树是
+                // <安装根>\data\）。它可能还没被 Install.cmd 建出来，而本方法就是第一个
+                // 想往里写东西的人 —— 建目录比报错有用。真正的写入错误仍会由下面的
+                // File.WriteAllText 报出来。
                 if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
-                    return Fail("找不到托盘目录：" + dir);
+                {
+                    try { Directory.CreateDirectory(dir); }
+                    catch (Exception ex) { return Fail("找不到托盘配置目录：" + dir + "（" + ex.Message + "）"); }
+                }
 
-                // 保留文件里已有的 daemonExe / webPort，只替换这两个键
+                // 保留文件里已有的 daemonExe / webPort，只替换这两个键。
+                // daemonExe 落盘时必须是**相对安装根**的路径（interfaces.md §0.17、
+                // 托盘 TrayConfig.BuildJson 写的就是这种形式）：旧文件里的绝对值先
+                // 相对化，文件里没有就写默认的 daemon\DshLauncherDaemon.exe。
                 string existing = File.Exists(path) ? File.ReadAllText(path, new UTF8Encoding(false)) : "";
                 string daemonExe = ReadJsonString(existing, "daemonExe");
                 if (string.IsNullOrEmpty(daemonExe))
-                    daemonExe = Path.Combine(AppEnv.InstallRoot, "DshLauncherDaemon.exe");
+                    daemonExe = Path.Combine("daemon", AppEnv.DaemonExeName);
+                daemonExe = AppEnv.ToRelativeDaemonExe(daemonExe);
                 int port = ReadJsonInt(existing, "webPort");
                 if (port <= 0) port = 3080;
 
@@ -579,21 +593,11 @@ namespace ConfigHost
         {
             try
             {
-                // 与 Program.ReadPort 同样的定位方式：向上找 ConfigHost 这一层，
-                // 不能用 Directory.GetParent(BaseDirectory) —— Debug 产物下那会指错
-                string dir = AppContext.BaseDirectory.TrimEnd('\\');
-                string cfg = null;
-                for (int up = 0; up < 6 && dir != null; up++)
-                {
-                    string parent = Path.GetDirectoryName(dir);
-                    if (parent == null) break;
-                    if (string.Equals(Path.GetFileName(dir), "ConfigHost", StringComparison.OrdinalIgnoreCase))
-                    {
-                        cfg = Path.Combine(parent, "DshLauncherDaemon_Config.ps1");
-                        break;
-                    }
-                    dir = parent;
-                }
+                // 配置文件在**数据目录**里，AppEnv.ConfigFile 就是它的完整路径
+                // （PathResolver 决定，发行版是 %APPDATA%\DshLauncher\）。
+                // 旧实现向上找名为 "ConfigHost" 的目录再取上一级 —— 目录已改名
+                // confighost，那段循环只会静默找不到，已删除（Task 9）。
+                string cfg = AppEnv.ConfigFile;
                 if (string.IsNullOrEmpty(cfg) || !File.Exists(cfg)) return 0;
 
                 string text = File.ReadAllText(cfg, new UTF8Encoding(false));

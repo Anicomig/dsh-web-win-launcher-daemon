@@ -102,23 +102,16 @@ try {
         Write-Host '   [WARN] 取不到版本号（无 -Version，且找不到 build\components.json）' -ForegroundColor Yellow
     }
 
-    # components 按**实际存在**的组件入口文件判定，与 Test-InstallIntegrity 同一套判定
-    # （R3：不读清单 —— 用户机器上没有清单）。
-    $comps = @()
-    if (Test-Path -LiteralPath $layout.TrayExe       -PathType Leaf) { $comps += 'launcher' }
-    if (Test-Path -LiteralPath $layout.ConfigHostExe -PathType Leaf) { $comps += 'confighost' }
-    if (Test-Path -LiteralPath $layout.DaemonExe     -PathType Leaf) { $comps += 'daemon' }
-    if (Test-Path -LiteralPath ([System.IO.Path]::Combine($layout.PluginsDir, 'dsh-get-token-url')) -PathType Container) {
-        $comps += 'plugins'
-    }
+    # 唯一的写入口（interfaces.md §0.21）：字段顺序、UTF-8 无 BOM、组件判定都在
+    # _Common.ps1 的 Write-InstallJson 里，这里不再内联任何写盘逻辑。
+    # 组件按**实际存在**的组件入口文件判定（不读清单 —— 用户机器上没有清单，R3），
+    # 所以不传 -Components，让它自己探。
+    Write-InstallJson -DataDir $layout.DataDir -InstallRoot $layout.Root -Version $ver | Out-Null
 
-    $installRecord = [ordered]@{
-        installRoot = $layout.Root
-        version     = $ver
-        components  = @($comps)
-        installedAt = (Get-Date).ToString('o')
-    }
-    Write-Utf8NoBom -Path $layout.InstallJson -Text ($installRecord | ConvertTo-Json -Depth 3)
+    # 打印用：回读刚写下的记录，避免在这里再抄一份组件判定（两份判定迟早分叉）。
+    $rec = Read-InstallJson -DataDir $layout.DataDir
+    $comps = @()
+    if ($rec) { $comps = @($rec.components) }
     Write-Host ("   [安装记录] install.json ............... version={0}, components={1}" -f $ver, (($comps -join ', '))) -ForegroundColor Green
 
     Show-Summary -Layout $layout

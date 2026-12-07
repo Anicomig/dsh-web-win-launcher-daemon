@@ -186,6 +186,143 @@ function Get-Layout {
 }
 
 # --------------------------------------------------------------------------
+# install.json —— 安装记录（唯一读写实现）
+# --------------------------------------------------------------------------
+#
+# 谁在用：Inno 的 [Code] 三态检测（按**名字**读 installRoot 判断装没装）、
+# scripts\Install.ps1（写）、A3 的 Migrate.ps1（读写）、A6 的 .iss 生成器（只读契约）。
+#
+# 为什么只留这一份：interfaces.md §0.21。B2 曾把写盘逻辑内联在 Install.ps1 里，
+# 两份实现迟早会在字段名/编码/组件判定上分叉，而 Inno 靠这份文件判定"已安装"。
+#
+# 约定：
+#   - 文件住在**数据目录**（发行版 = %APPDATA%\DshLauncher，dev 树 = <root>\data）。
+#     真机安装绝不能被 dev 运行影响 —— 路径完全由调用方传入的 $DataDir 决定。
+#   - UTF-8 **无 BOM**（与 DshLauncher.json 一致；托盘/Inno 按无 BOM 读）。
+#   - 字段集合固定四个、顺序固定：installRoot, version, components, installedAt。
+#   - 组件按**入口文件是否存在**判定，不读清单（用户机器上没有 build\components.json，
+#     spec §6 / R3）。plugins 的判据是**目录**，不是文件。
+#   - 拼路径一律 [System.IO.Path]::Combine（§0.14），不要用 Join-Path。
+
+function Get-InstallJsonPath {
+    param([Parameter(Mandatory=$true)][string] $DataDir)
+
+    return [System.IO.Path]::Combine($DataDir, 'install.json')
+}
+
+# 读安装记录。**任何异常都返回 $null，绝不抛** —— 调用方是 Inno 的三态检测与
+# Migrate，它们必须能在"文件坏了"的机器上继续走"全新安装"分支。
+function Read-InstallJson {
+    param([Parameter(Mandatory=$true)][string] $DataDir)
+
+    $path = Get-InstallJsonPath -DataDir $DataDir
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+
+    $obj = $null
+    try {
+        $text = [System.IO.File]::ReadAllText($path, [System.Text.Encoding]::UTF8)
+        if ([string]::IsNullOrWhiteSpace($text)) { return $null }
+
+        # 顶层必须是**对象**。不能只靠 ConvertFrom-Json 的返回类型判断：
+        # PS 5.1 会把顶层单元素数组 `[{...}]` 展开成那个元素本身（管道展开），
+        # 类型看起来仍是 PSCustomObject。JSON 对象必以 '{' 开头，先按词法卡住。
+        if (-not $text.TrimStart().StartsWith('{')) { return $null }
+
+        $obj = ConvertFrom-Json -InputObject $text
+    } catch {
+        return $null
+    }
+
+    if ($null -eq $obj) { return $null }
+    if ($obj -isnot [System.Management.Automation.PSCustomObject]) { return $null }
+
+    # 逐字段取值一律走 PSObject.Properties：本文件开了 StrictMode 2.0，
+    # 直接访问不存在的属性会抛；而旧版本 / 手工编辑过的 install.json 可能缺字段。
+    $vRoot  = ''
+    $vVer   = ''
+    $vStamp = ''
+    $comps  = @()
+
+    $p = $obj.PSObject.Properties['installRoot']
+    if ($p -and $null -ne $p.Value) { $vRoot = [string]$p.Value }
+    $p = $obj.PSObject.Properties['version']
+    if ($p -and $null -ne $p.Value) { $vVer = [string]$p.Value }
+    $p = $obj.PSObject.Properties['installedAt']
+    if ($p -and $null -ne $p.Value) { $vStamp = [string]$p.Value }
+    $p = $obj.PSObject.Properties['components']
+    if ($p -and $null -ne $p.Value) {
+        # 强制成数组：单个字符串也必须变成 1 元素数组（调用方可以无条件 .Count）
+        $comps = @($p.Value | Where-Object { $null -ne $_ } | ForEach-Object { [string]$_ })
+    }
+
+    return [PSCustomObject]@{
+        installRoot = $vRoot
+        version     = $vVer
+        components  = @($comps)
+        installedAt = $vStamp
+    }
+}
+
+# 写安装记录，返回写出的文件路径。
+#
+# -Components 为空时按**入口文件是否存在**判定（不读清单）：
+#   launcher   -> <InstallRoot>\launcher\DshLauncher.exe      （文件）
+#   confighost -> <InstallRoot>\confighost\DshConfigHost.exe  （文件）
+#   daemon     -> <InstallRoot>\daemon\DshLauncherDaemon.exe  （文件）
+#   plugins    -> <InstallRoot>\plugins\dsh-get-token-url     （目录）
+# 顺序固定为上面这个顺序（与组件清单 §1.4 一致），只列实际存在的。
+function Write-InstallJson {
+    param(
+        [Parameter(Mandatory=$true)][string]   $DataDir,
+        [Parameter(Mandatory=$true)][string]   $InstallRoot,
+        [Parameter(Mandatory=$true)][string]   $Version,
+        [string[]] $Components = @(),
+        [string]   $InstalledAt = ''
+    )
+
+    if (-not (Test-Path -LiteralPath $DataDir -PathType Container)) {
+        New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
+    }
+
+    $comps = @()
+    foreach ($c in @($Components)) {
+        if ($null -eq $c) { continue }
+        $s = ([string]$c).Trim()
+        if ($s) { $comps += $s }
+    }
+
+    if ($comps.Count -eq 0) {
+        $root = $InstallRoot.TrimEnd('\')
+        if (Test-Path -LiteralPath ([System.IO.Path]::Combine($root, 'launcher\DshLauncher.exe')) -PathType Leaf) {
+            $comps += 'launcher'
+        }
+        if (Test-Path -LiteralPath ([System.IO.Path]::Combine($root, 'confighost\DshConfigHost.exe')) -PathType Leaf) {
+            $comps += 'confighost'
+        }
+        if (Test-Path -LiteralPath ([System.IO.Path]::Combine($root, 'daemon\DshLauncherDaemon.exe')) -PathType Leaf) {
+            $comps += 'daemon'
+        }
+        if (Test-Path -LiteralPath ([System.IO.Path]::Combine($root, 'plugins\dsh-get-token-url')) -PathType Container) {
+            $comps += 'plugins'
+        }
+    }
+
+    $stamp = $InstalledAt
+    if (-not $stamp) { $stamp = (Get-Date).ToString('o') }
+
+    $record = [ordered]@{
+        installRoot = $InstallRoot
+        version     = $Version
+        components  = @($comps)
+        installedAt = $stamp
+    }
+
+    $path = Get-InstallJsonPath -DataDir $DataDir
+    Write-Utf8NoBom -Path $path -Text ($record | ConvertTo-Json -Depth 3)
+    return $path
+}
+
+# --------------------------------------------------------------------------
 # 端口 / 配置读取
 # --------------------------------------------------------------------------
 

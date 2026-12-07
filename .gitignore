@@ -75,3 +75,6 @@ src/daemon/DshLauncherDaemon.exe
 DshLauncherDaemon.lnk
 # Local archive of built release packages (moved here by hand; never committed)
 releases/
+
+# uninstall.exe 载体的临时目录（正常会自删，残留说明卸载中断了）
+DshLauncherUninstall/

@@ -1,4 +1,4 @@
-﻿# ========== DSH Launcher Daemon ==========
+# ========== DSH Launcher Daemon ==========
 # DSH（DeepSeek Harness）Web 守护进程 - 自动监控、启动、崩溃重启 dsh web
 #
 # 守护目标：node.exe "<dsh>\lib\bin.js" web --host <host> --port <port> --no-open
@@ -79,6 +79,15 @@ function Resolve-DaemonPaths {
         [string] $DataDirOverride
     )
 
+    # Join-Path validates the drive and returns $null for a drive that does not exist
+    # (Z:\nope -> Join-Path 'Z:\nope' '_backup' is empty), while System.IO.Path.Combine
+    # just concatenates. The C# side (src/shared/PathResolver.cs) uses Path.Combine,
+    # and T7 compares the two byte for byte, so use the same primitive here.
+    # It also keeps the probe usable for hypothetical layouts on absent drives.
+    function __Join([string] $base, [string] $leaf) {
+        return [System.IO.Path]::Combine($base, $leaf)
+    }
+
     $exeFull = $ExeDir
     try {
         $exeFull = (Resolve-Path -LiteralPath $ExeDir -ErrorAction Stop).Path
@@ -100,36 +109,37 @@ function Resolve-DaemonPaths {
     #   1. explicit override   2. DSH_LAUNCHER_DATA   3. <root>\data exists   4. APPDATA
     # Rule 3 tests for the DIRECTORY, not install.json, so a dev tree can create the
     # marker first and the config second (no chicken-and-egg).
+    # Override values are used VERBATIM: no TrimEnd, no absolutization (C# matches).
     $override = $DataDirOverride
     if (-not $override) { $override = $env:DSH_LAUNCHER_DATA }
     if ($override) {
         $data = $override
-    } elseif (Test-Path -LiteralPath (Join-Path $root 'data') -PathType Container) {
-        $data = Join-Path $root 'data'
+    } elseif (Test-Path -LiteralPath (__Join $root 'data') -PathType Container) {
+        $data = __Join $root 'data'
     } else {
-        $data = Join-Path $env:APPDATA 'DshLauncher'
+        $data = __Join $env:APPDATA 'DshLauncher'
     }
 
-    $launcherDir   = Join-Path $root 'launcher'
-    $daemonDir     = Join-Path $root 'daemon'
-    $configHostDir = Join-Path $root 'confighost'
+    $launcherDir   = __Join $root 'launcher'
+    $daemonDir     = __Join $root 'daemon'
+    $configHostDir = __Join $root 'confighost'
 
     # The 14 fields, in the order fixed by interfaces.md §1.2.
     return [PSCustomObject]@{
         InstallRoot   = $root
         DataDir       = $data
-        LogDir        = (Join-Path $root 'log')
+        LogDir        = (__Join $root 'log')
         LauncherDir   = $launcherDir
         DaemonDir     = $daemonDir
         ConfigHostDir = $configHostDir
-        DaemonExe     = (Join-Path $daemonDir 'DshLauncherDaemon.exe')
-        TrayExe       = (Join-Path $launcherDir 'DshLauncher.exe')
-        ConfigHostExe = (Join-Path $configHostDir 'DshConfigHost.exe')
-        DaemonConfig  = (Join-Path $data 'DshLauncherDaemon_Config.ps1')
-        TrayJson      = (Join-Path $data 'DshLauncher.json')
-        DefaultsJson  = (Join-Path $data 'defaults.json')
-        InstallJson   = (Join-Path $data 'install.json')
-        BackupDir     = (Join-Path $data '_backup')
+        DaemonExe     = (__Join $daemonDir 'DshLauncherDaemon.exe')
+        TrayExe       = (__Join $launcherDir 'DshLauncher.exe')
+        ConfigHostExe = (__Join $configHostDir 'DshConfigHost.exe')
+        DaemonConfig  = (__Join $data 'DshLauncherDaemon_Config.ps1')
+        TrayJson      = (__Join $data 'DshLauncher.json')
+        DefaultsJson  = (__Join $data 'defaults.json')
+        InstallJson   = (__Join $data 'install.json')
+        BackupDir     = (__Join $data '_backup')
     }
 }
 

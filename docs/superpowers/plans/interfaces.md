@@ -61,6 +61,15 @@
       需要"从零开始计"时用 delta 探针（记录 `Count` 前后差值）。
 13. **`Assert-Throws` 内部固定 `$ErrorActionPreference='Continue'`**，
     保证在 `Run-Tests.ps1`（设了 `Stop`）与手动调用两种环境下结果一致。
+14. **拼路径必须用 `[System.IO.Path]::Combine`，不要用 PowerShell 的 `Join-Path`**
+    （2026-12-07 lead 实测并修复）：
+    `Join-Path 'Z:\nope' '_backup'` 在盘符不存在时**返回空**（非终止错误），
+    而 C# 的 `Path.Combine` 正常拼接 → PS 与 C# 的 parity 在"不存在的盘符"用例上分叉
+    （`DaemonConfig` / `TrayJson` / `DefaultsJson` / `InstallJson` / `BackupDir` 五个字段变空）。
+    `Resolve-DaemonPaths` 已改用 `[System.IO.Path]::Combine`，C# 侧本就用 `Path.Combine`。
+    **脚本层（T10 的 `Get-DataDir` / `Get-Layout`）同理用 `[System.IO.Path]::Combine`**，
+    否则同一份规则会有两套行为。
+    > 注：`Join-Path` 用于"已在磁盘上存在的目录"是安全的；只有**构造假设路径**时必须用 `Path.Combine`。
 
 ---
 

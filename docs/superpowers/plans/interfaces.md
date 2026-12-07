@@ -1012,7 +1012,136 @@ Get-TestSummary       ()                                           # @{Failures=
 
 ### T8 记录（托盘改造与快捷方式自愈）
 
-_（待填写）_
+状态：完成
+提交：`109e35b` feat(tray): resolve paths from install root and self-heal shortcuts
+　　　（本记录随下一个 docs 提交入库，与 T1–T7 记录同一约定）
+
+#### 与主表一致的部分
+
+- `TrayConfig.Paths`（`ResolvedPaths`）：一致，`public ResolvedPaths Paths { get; }`
+- `TrayConfig.Load()`：一致；内部改为 `LoadCore(PathResolver.Resolve(GetExeDirectory()), ...)`
+- `TrayConfig.Load(ResolvedPaths paths)`：一致，`internal static`，测试用的重载
+- `TrayConfig.CanOpenConfigHost`：一致，`= File.Exists(Paths.ConfigHostExe)`
+- `TrayConfig.HasDaemon`：一致，`= File.Exists(Paths.DaemonExe)`
+- `TrayConfig.ResolveDaemonExe(ResolvedPaths paths, string jsonValue)`：一致，`internal static`；
+  空/空白 → `paths.DaemonExe`；`Path.IsPathRooted` → 原样返回（兼容 0.3.0 绝对路径）；
+  否则 `Path.Combine(paths.InstallRoot, v)`
+- `TrayConfig.ToRelativeDaemonExe(ResolvedPaths paths, string absDaemonExe)`：一致，`internal static`；
+  在安装根下 → 去掉根前缀（形如 `daemon\DshLauncherDaemon.exe`）；不在根下 → 保留绝对值；
+  空 → `string.Empty`
+- **`DaemonExePath` 保持绝对**：一致。字段 `_daemonExePath` 存绝对路径（`DaemonController` 的
+  `File.Exists` / `si.FileName` 用它），只有 `BuildJson` 序列化时经 `ToRelativeDaemonExe` 转相对。
+  `RefreshPortFromDaemonConfig` 也走 `BuildJson`，因此同样相对化 —— 计划 Step 3(d) 的subtle 点已按要求落地。
+- `BuildJson` 写相对 `daemonExe`：一致（签名扩展为 `BuildJson(paths, daemonExe, port, openMode, edgeAppId)`，
+  多一个 `ResolvedPaths` 参数，否则无法相对化）
+- `ShortcutSelfHeal.EnsureAll(LauncherPaths.ResolvedPaths paths)` → `IList<string>`：一致，`internal static`；
+  返回被创建/修复的 `.lnk` **文件名**列表（无则空表，永不为 null）；**所有异常吞掉**
+- `ConfigPageLauncher.OpenConfigPage(string installRoot, string trayExePath)`：一致；
+  `HostDirName = "confighost"`；缺组件返回 `未安装配置窗口组件（confighost）`（降级提示，
+  不再出现"请先运行 build.cmd"）
+- `ContextMenuBuilder`：一致，`OnConfig` 传 `cfg.Paths.InstallRoot`（真正的安装根），
+  `RefreshMenuState` 里 `_configItem.Visible = cfg.CanOpenConfigHost`（R3 隐藏「配置」项）
+- `DaemonController`：一致。`StartDaemon` 入口 `if (!cfg.HasDaemon) return "未安装守护进程组件（daemon）";`；
+  `si.WorkingDirectory = cfg.Paths.DaemonDir`；`StartDshWeb` 改传 `cfg.Paths`
+- `DshWebLauncher.StartDshWeb(LauncherPaths.ResolvedPaths paths)`：一致；内部用 `paths.DaemonConfig`
+  （数据目录），工作目录回退 `paths.DaemonDir`
+- 测试：`TrayConfigTests.cs`（8 条）、`ShortcutSelfHealTests.cs`（5 条）、`ComponentPresenceTests.cs`（3 条），
+  共 **16** 条新测试；`Tray.Tests.csproj` 追加两个 `<Compile Include>`；全部断言**真实行为**
+- `src/launcher/build.cmd` csc 列表：一致，已加 `Tray\ShortcutSelfHeal.cs` 与 `..\shared\PathResolver.cs`
+
+#### 与主表不一致的部分（必须逐条列出）
+
+- **`TrayConfig.Load()` 的调用方签名无变化，但新增了 `Load(ResolvedPaths)` 为 `internal`。**
+  与主表一致，无偏差 —— 记在这里只是提醒：**T9 若也想用"注入路径"的重载，不能跨程序集调 `internal`**，
+  ConfigHost 需要自己写 `AppEnv`（计划 Task 9 正是这么做的）。
+- **`DaemonDirectory` / `LogDirectory` / `ConfigFilePath` 三个属性保留为兼容别名**，主表没要求保留也没要求删除。
+  保留原因：`DaemonController` 有 7 处、`WebTokenReader` 有 1 处仍在读它们，删掉会扩大改动面。
+  `DaemonDirectory` 现在返回 `Paths.DaemonDir`、`LogDirectory` 返回 `Paths.LogDir`，
+  **不再是从 `_daemonExePath` 反推的目录** —— 这是语义变化，但结果更正确（旧实现会跟着
+  JSON 里 `daemonExe` 的目录走，新实现固定为安装根的 `daemon\`）。**T9/T10 不要依赖旧语义**。
+- **`BuildJson` 从 `private static BuildJson(string, int, string, string)` 变为
+  `internal static BuildJson(ResolvedPaths, string, int, string, string)`**。主表只写"`BuildJson` 写相对路径"，
+  没给签名；多出的 `ResolvedPaths` 参数是相对化的必要输入（否则 `ToRelativeDaemonExe` 无根可用）。
+  改为 `internal` 是为了测试能直接断言序列化结果（`BuildJson_WritesRelativeDaemonExe`）。
+- **`ShortcutSelfHeal` 的 4 个 `.lnk` 文件名提为 `internal const`**（`TrayShortcutName`
+  `DaemonShortcutName` `AutostartTrayShortcutName` `AutostartDaemonShortcutName`）＋ `DaemonVbsName`。
+  主表没列，属新增公开面（`internal`，不出程序集）。
+- **`ConfigPageLauncher.HostDirName` / `HostExeName` 从 `private const` 改为 `internal const`**，
+  并新增 `internal const string NotInstalledMessage`。同样是为了测试能引用而不写死字面量。
+
+#### 主表未覆盖但下游可能需要知道的
+
+1. **`TrayConfig` 的构造是私有的，且 `_paths` 是 `readonly`。** 所有实例必须经 `Load()` /
+   `Load(ResolvedPaths)` 产生。若某处需要"空路径"实例，`EmptyPaths()` 会给出 14 个空串
+   （不是 null）—— **消费方可以无条件解引用 `cfg.Paths.*`，不必判空**。
+2. **`TrayConfig.Load()` 读环境变量 `DSH_LAUNCHER_DATA`**（走 `PathResolver.Resolve(exeDir)` 单参重载），
+   而 `Load(ResolvedPaths)` 不读。测试一律用 `PathResolver.Resolve(dir, null)` 纯重载构造路径，
+   避免与 `PathResolverTests` 的 `WithEnv` 相互干扰（xUnit 并行跑测试类）。
+3. **`CanOpenConfigHost` / `HasDaemon` 每次读属性都会打一次 `File.Exists`**（没有缓存）。
+   菜单每次右键重算一次，代价可忽略；但**不要在循环里反复读**。
+4. **`ShortcutSelfHeal` 依赖 `WScript.Shell` COM**（`Type.GetTypeFromProgID` + `InvokeMember` late binding），
+   不引入 COM interop 引用。无桌面会话（服务 / headless CI）下 `GetTypeFromProgID` 返回 null，
+   `EnsureAll` 吞掉异常返回空表 —— **托盘照常启动**。`ShortcutSelfHealTests` 在那种环境下会失败，
+   按计划应打 `[Trait("Category","RequiresDesktop")]` 并在 CI 排除，**不要删测试**。
+   本机（交互式桌面）5 条全绿，`TargetPath` 用 COM 读回逐条比对。
+5. **`EnsureAll` 会跳过目标文件不存在的项**（不造指向不存在文件的快捷方式），该 `.lnk` 不进入返回列表。
+   所以"只装了 launcher"的机器上第一次跑只会修 3 个（缺 `DshLauncherDaemon.lnk`）。
+6. **`IsAlreadyCorrect` 同时比较 `TargetPath` 与 `WorkingDirectory`**（`OrdinalIgnoreCase`）。
+   只比 `TargetPath` 会漏掉"指向对但工作目录错"的快捷方式，而 daemon 是按自身目录解析配置的。
+7. **`Program.HealShortcuts()` 在 `Application.Run` 之前调用**，并把修复结果写进 `tray_startup.log`
+   （`shortcuts repaired: a.lnk, b.lnk`），失败写 `shortcut self-heal skipped: <msg>`。
+8. **托盘 exe 的 csc 列表新增两项**：`Tray\ShortcutSelfHeal.cs` 与 `..\shared\PathResolver.cs`。
+   后者路径相对 `%PROJDIR%`（= `src\launcher`），即 `src\shared\PathResolver.cs`。
+9. **`TrayConfig.cs` 删除了三个私有 helper**（`GetDefaultDaemonDirectory` / `GetDefaultDaemonExePath` /
+   `SafeDirectoryName`）与 `PreferredConfigPath` —— 安装根的推导已完全交给 `PathResolver`。
+   若下游 grep 这些名字找不到，属预期。
+10. **JSON 候选路径顺序改为**（计划 Step 3e）：`Paths.TrayJson`（数据目录）→
+    `Paths.LauncherDir\DshLauncher.json`（dev 树未初始化）→ `<exeDir>\DshLauncher.json`（旧布局回退）。
+    `ConfigFilePath` 在"一个都不存在"时返回 `Paths.TrayJson`（即将创建的位置），不再返回某个父目录路径。
+
+#### 验证证据（实际跑过的命令与输出）
+
+- **红灯 A（编译级）**：只加测试、未实现 `ShortcutSelfHeal` 时
+  `dotnet test src\launcher\tests\Tray.Tests.csproj` →
+  `CSC : error CS2001: 未能找到源文件“…\src\launcher\tests\..\Tray\ShortcutSelfHeal.cs”`，**退出码 1**
+- **红灯 B（断言级，针对计划 Step 3(d) 的 subtle 点）**：把 `BuildJson` 里的
+  `string path = ToRelativeDaemonExe(paths, daemonExe);` 改回 `string path = daemonExe;`
+  → `失败: 2，通过: 30`，**退出码 1**，失败项：
+  `TrayConfigTests.BuildJson_WritesRelativeDaemonExe` 与
+  `TrayConfigTests.RefreshPort_WritesRelativeDaemonExeAndNewPort`
+  —— 正好覆盖"序列化相对化"与"刷新端口也相对化"两条独立断言
+- **红灯 C（组件判据）**：把 `CanOpenConfigHost` 改成读 `_paths.DaemonExe`
+  → `ComponentPresenceTests.HalfInstall_FlagsAreIndependent` 失败（`Assert.False() Failure`），**退出码 1**
+- **红灯 D（快捷方式指向）**：把第 1 个 `Ensure` 的 target 从 `paths.TrayExe` 改成 `paths.DaemonExe`
+  → 3 条失败（`MissingShortcuts_AreRecreatedWithCorrectTargets` /
+  `MovedInstall_RepairsStaleTargets` / `MissingTargetFile_IsSkippedNotCreated`），**退出码 1**
+  —— 证明测试看的是 `TargetPath` 内容，不是"文件存在"
+- **绿灯（托盘 C#）**：`dotnet test src\launcher\tests\Tray.Tests.csproj` →
+  `已通过! 失败: 0，通过: 32，总计: 32`，**退出码 0**
+  - 逐文件 `[Fact]` 计数（实测）：`PathResolverTests` **16**（T6 基线）+
+    `TrayConfigTests` **8** + `ShortcutSelfHealTests` **5** + `ComponentPresenceTests` **3** = **32**
+  - 即 **16 新增**（8+5+3），基线 16 一条未减 → 满足 §1.0「不得降低」
+- **托盘 csc 编译（真正的 C# 5 检查）**：`cd src\launcher && build.cmd` →
+  `Built …\dist\dev-install\launcher\DshLauncher.exe`，**退出码 0**（无语法/版本错误）
+- **`build.cmd` 源码列表**：`git diff -- src/launcher/build.cmd` →
+  ```
+  +  "%PROJDIR%\Tray\ShortcutSelfHeal.cs" ^
+  +  "%PROJDIR%\..\shared\PathResolver.cs" ^
+  ```
+  （2 行新增，`TrayConfig.cs` 原本就在列表里）
+- **全量 PS 回归**：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1`
+  → `BuildRelease 68 / DaemonPaths 54 / Framework 40 / Layout 30 / PathParity 345 / Toolchain 5`，
+  `断言 542 条，失败 0 条`，**退出码 0**（与 §1.0 基线一致，无回归）
+- **ConfigHost 回归**：`dotnet test src\confighost\tests\ConfigHost.Tests.csproj` →
+  `已通过! 失败: 0，通过: 30，总计: 30`，**退出码 0**
+- **页面逻辑回归**：`node --test src\tools\test-page-logic.mjs` → `tests 16 / pass 16 / fail 0`，**退出码 0**
+- **编码 / 行尾**（§0.1 的 C# 侧对应约定）：改动的 7 个 `.cs` 与 `.cmd` / `.csproj` 全部
+  `bareLF=0`（CRLF），BOM 状态与 HEAD 逐文件一致（`Program.cs` / `ConfigPageLauncher.cs` /
+  `DshWebLauncher.cs` 保留 BOM；其余保持无 BOM）
+- **`git status --short`（提交后）** → 工作区干净（仅剩本 docs 记录待提交）
+- `git log --oneline -3` → `109e35b feat(tray): resolve paths from install root and self-heal shortcuts`
+  / `811fcdd docs: pin test baseline (542 PS / 46 C# / 16 node) and T7 parity coverage`
+  / `8af88e4 docs: record T7 cross-language path parity test`
 
 ---
 

@@ -721,7 +721,144 @@ Get-TestSummary       ()                                           # @{Failures=
 
 ### T6 记录（共享 C# 路径解析）
 
-_（待填写）_
+状态：完成
+提交：`d193dc2` feat: add shared C# path resolver with cross-project tests
+　　　（本记录随下一个 docs 提交入库，与 T1–T5 记录同一约定）
+
+#### 与主表一致的部分
+- `src/shared/PathResolver.cs`，命名空间 `LauncherPaths`，**C# 5 语法**：一致
+  （已用托盘真实的 `csc.exe` + `src/launcher/build.cmd` 的 4 个 `/reference` 实测编译通过；
+  该引用集**不含 `System.Core`**，所以实现里也没有用 LINQ）。
+- `public sealed class ResolvedPaths` —— **14 个 `public string` 属性，setter 是 `internal set`**：
+  逐字一致。**属性声明顺序 = §1.2 表格顺序**（测试用反射锁住顺序与个数）：
+  `InstallRoot` `DataDir` `LogDir` `LauncherDir` `DaemonDir` `ConfigHostDir` `DaemonExe`
+  `TrayExe` `ConfigHostExe` `DaemonConfig` `TrayJson` `DefaultsJson` `InstallJson` `BackupDir`
+- `public const string DataDirEnvVar = "DSH_LAUNCHER_DATA";`：一致
+- `public static ResolvedPaths Resolve(string exeDir)` —— 读环境变量后委托：一致
+- `public static ResolvedPaths Resolve(string exeDir, string dataDirOverride)` —— **纯函数，不读环境变量**：
+  一致（有专门用例 `TwoArgOverload_DoesNotReadEnvVar` 锁住）。
+- 数据目录 4 步优先级（§1.1）、override **逐字使用**、只有 `ExeDir` 被规范化、14 个字段**都不以 `\` 结尾**：
+  一致 —— 与 T5 的 `Resolve-DaemonPaths` 逐条对齐，见下方"验证证据"的实测比对。
+- `src/tools/pathprobe/`：`pathprobe <exeDir> [dataDirOverride]` → stdout **一行** JSON，
+  **14 个键、键序 = §1.2**：一致。
+- `src/launcher/tests/Tray.Tests.csproj`（xUnit / `net8.0-windows` / `<Compile Include="..\..\shared\PathResolver.cs" Link="PathResolver.cs" />`）：
+  一致。`src/confighost/tests/ConfigHost.Tests.csproj` 加了**同一条** `<Compile Include>`，
+  **未删除**它原有的 `..\ConfigEditor.cs` / `..\FolderTarget.cs` 两条，也未动
+  `src\confighost\ConfigHost.csproj` 里 T2 加的 `<Compile Remove="tests\**" />`：一致。
+
+#### 与主表不一致的部分（必须逐条列出）
+- **无签名级不一致。** 以下是需要 lead 与 T7 知悉的**行为差异与计划偏离**：
+
+  1. **⚠️ 唯一的行为偏差：`Join-Path` 在"驱动器不存在"时的失败语义没有复刻。**
+     实测 T5 的 `Resolve-DaemonPaths`：`Join-Path 'Z:\data' 'x'`（机器上没有 Z:）抛
+     **非终止** `DriveNotFoundException` 并返回 `$null`，于是 **5 个以 data 为前缀的字段
+     （`DaemonConfig` `TrayJson` `DefaultsJson` `InstallJson` `BackupDir`）变成 `null`**，
+     `-PrintPaths` 仍 `exit 0`（`ConvertTo-Json` 把它们写成 `{}`）。C# 侧返回正确路径。
+     **这是我刻意不复刻的**，理由：(a) 探针的用途正是"如果装在 Z: 上会算出什么"，
+     返回 null 等于拒绝回答；(b) null 会让 T8 的 `TrayConfig`、T9 的 `AppEnv` 在
+     `Path.Combine`/`File.Exists` 上直接 NRE。**T7 的 parity 用例不得使用"驱动器不存在"的
+     exeDir/override**（本机存在 C/D/E/F/G；用 `%TEMP%` 下的临时树天然满足）。
+     其余同类偏差（`\\?\` 长路径前缀、以空格开头的 override）也只在 PS 侧报错/返回 null，
+     现实输入不会出现；已在 `PathResolver.JoinPath` 的 `<remarks>` 里成文。
+     **建议主表 §1.1 补一句**：「parity 用例只允许使用本机存在的驱动器 / UNC / 相对路径」。
+
+  2. **`pathprobe` 的 overload 选择必须与 daemon 对齐，否则 F6 必红（我第一版就踩了）。**
+     `pathprobe` 只有 2 个参数时**不能**一律调纯函数 `Resolve(exeDir, ov)` ——
+     那会跳过 `DSH_LAUNCHER_DATA`，实测 F6 两个用例直接 FAIL（PS 用 env，CS 用 `<root>\data`）。
+     现在的规则与 T5 的 `if (-not $override) { $override = $env:DSH_LAUNCHER_DATA }` 逐字对应：
+     **override 非空 → 走纯函数（完全不看 env）；override 为空/缺省 → 走 `Resolve(exeDir)`（读 env）**。
+     这是 §1.3 T6 行没写清的细节，**建议主表注明**。
+
+  3. **`Resolve(exeDir)` 读环境变量时用 `try/catch` 包住**（计划 Step 3 的示例已如此）。
+     环境被锁死的进程 `GetEnvironmentVariable` 可能抛；捕获后退化为"没有环境变量"。
+
+  4. **`Resolve(exeDir, ov)` 对退化输入抛 `ArgumentException`**：驱动器根（`C:\`、`C:`）、
+     UNC 共享根没有父目录时显式抛错，与 T5 的 `throw` 对应（T5 是 `RuntimeException`，
+     C# 是 `ArgumentException`；两者都是"拒绝编造路径"，`pathprobe` 都退 1）。
+     计划 Step 3 的示例没有这段（`Path.GetDirectoryName('C:\')` 返回 `null`，
+     示例会拼出 `\log` 这类假路径）。**建议计划补上**。
+
+  5. **`pathprobe` 的 JSON 是手写序列化，不是 `JsonSerializer`。**
+     计划 Step 5 用 `JsonSerializer.Serialize(new { ... })` —— 匿名类型的属性顺序由编译器
+     实现决定，且需要 `System.Text.Json`。手写保证**键序是 §1.2 的字面顺序**、
+     与 T5 的 `ConvertTo-Json -Compress` 输出**逐字节可比**（实测两边的 14 个键顺序完全一致）。
+     代价是多 30 行转义代码；收益是 T7 可以按字节比对。
+
+#### 主表未覆盖但下游可能需要知道的
+- **`pathprobe.exe` 的发布位置固定为 `dist\tools\pathprobe\`**（`dotnet publish ... -o dist\tools\pathprobe`）。
+  `dist/` 在 `.gitignore` 里，T7 的 parity 测试若发现缺失需自行 publish（计划 Step 1 已这么写）。
+  发布产物是 **framework-dependent**（`pathprobe.exe` 151 KB + `pathprobe.dll` + `.deps.json` +
+  `.runtimeconfig.json`），**不是** self-contained 单文件 —— 本机有 .NET 8 运行时即可跑。
+  T7 若在无 .NET 8 的机器上跑，需要改成 `-r win-x64 --self-contained`。
+- **`pathprobe` 的退出码**：`0` = 解析成功；`1` = 路径规则拒绝（驱动器根/UNC 根）；
+  `2` = 参数个数不对（打印 usage 到 stderr）。daemon 的 `-PrintPaths` 在同类退化输入上是 `1`。
+- **`ResolvedPaths` 的 setter 是 `internal`**，所以 `Tray.Tests` / `ConfigHost.Tests` / `pathprobe`
+  三个 assembly **都只能读**（它们与 `PathResolver` 在同一编译单元里，赋值发生在
+  `PathResolver.Resolve` 内部）。下游（T8/T9）拿到的实例天然只读，别试图 `new ResolvedPaths()` 赋值。
+- **`NormalizeExeDir` 的语义 = PS `Resolve-Path`（存在时）/ `GetFullPath`（不存在时）+ `TrimEnd('\')`。**
+  "存在时"走**纯词法折叠**（不查文件系统、不改大小写、不展开 8.3 短名），因为实测
+  `Resolve-Path` 对已存在目录**保留调用方拼写**（`mixedcase` 仍是 `mixedcase`），
+  而 `GetFullPath` 会展开 `PROGRA~1`→`Program Files`、并吃掉路径**尾部的空格**。
+  两条分支的差异只在"驱动器/短名/尾空格"这类输入上，现实路径不触发；已实测 14/14 一致。
+- **环境变量 `APPDATA` 优先，`GetFolderPath` 兜底**（T5 记录里点名要求：PS 侧 `$env:APPDATA`
+  为空时 `Join-Path` 会抛，C# 侧不该跟着抛）。正常机器两者恒等。
+- 新增文件共 7 个：`src/shared/PathResolver.cs`、`src/launcher/tests/{Tray.Tests.csproj,PathResolverTests.cs}`、
+  `src/confighost/tests/PathResolverTests.cs`、`src/tools/pathprobe/{pathprobe.csproj,Program.cs}`；
+  修改 1 个：`src/confighost/tests/ConfigHost.Tests.csproj`（只加一条 `Compile Include`）。
+
+#### 验证证据（实际跑过的命令与输出）
+- **红阶段（真实）**：把 `src/shared/PathResolver.cs` 临时改名后
+  - `dotnet test src\launcher\tests\Tray.Tests.csproj` →
+    `error CS2001: 未能找到源文件“...\src\shared\PathResolver.cs”`，**退出码 1**
+  - `dotnet test src\confighost\tests\ConfigHost.Tests.csproj` → 同一条 `CS2001`，**退出码 1**
+  （不是"测试跑起来但断言失败"——文件缺失时编译就红，符合计划 Step 2 的 Expected。）
+- **绿阶段**：
+  - `dotnet test src\launcher\tests\Tray.Tests.csproj` → **`已通过! 失败: 0，通过: 16，总计: 16`**，退出码 0
+  - `dotnet test src\confighost\tests\ConfigHost.Tests.csproj` →
+    **`已通过! 失败: 0，通过: 30，总计: 30`**（原有 19 条 + 新增 11 条），退出码 0
+- **F1–F6 在两侧都覆盖**：`Tray.Tests` 与 `ConfigHost.Tests` 各有一份 `PathResolverTests`，
+  两个类都含 F1/F2/F3/F4/F5/F6 六个用例（方法名 `F1_NoDataDir_UsesAppData` …
+  `F6_EnvVar_WinsOverRootData_LosesToExplicitOverride`），**两侧全绿**。
+  Tray 侧另加 10 条：常量名、二参重载纯度、空 override、override 逐字、exeDir 规范化、
+  不存在的 exeDir、14 字段集合与顺序、无尾反斜杠、驱动器根抛错、空 exeDir 抛错。
+- **C# 5 合规（用托盘的真实编译器，不是 dotnet）**：
+  `csc.exe /langversion:5 /target:library /platform:anycpu /optimize+ /reference:System.dll
+  /reference:System.Drawing.dll /reference:System.Windows.Forms.dll /reference:System.Management.dll
+  src\shared\PathResolver.cs` → **退出码 0**，产物存在。
+  另做禁用语法扫描（去掉注释后）：`?.` 0 处、`$"` 0 处、`nameof` 0 处、表达式体成员 0 处。
+- **`dotnet build src\confighost\ConfigHost.csproj -c Release`** → **0 警告 0 错误**，退出码 0
+  （确认 T2 的 `<Compile Remove="tests\**" />` 仍生效，新增的测试文件没有漏进宿主 exe）。
+- **pathprobe 编译**：`dotnet publish src\tools\pathprobe\pathprobe.csproj -c Release -o dist\tools\pathprobe`
+  → 退出码 0，产物 `pathprobe.exe`(151552) + `pathprobe.dll`(12288) + `.deps.json` + `.runtimeconfig.json`
+- **pathprobe 的 14 键与键序**（样例 `exeDir=<t>\root\launcher`，`<root>\data` 不存在）：
+  ```
+  {"InstallRoot":"...\\root","DataDir":"C:\\Users\\...\\AppData\\Roaming\\DshLauncher",
+   "LogDir":"...\\root\\log","LauncherDir":"...\\root\\launcher","DaemonDir":"...\\root\\daemon",
+   "ConfigHostDir":"...\\root\\confighost","DaemonExe":"...\\root\\daemon\\DshLauncherDaemon.exe",
+   "TrayExe":"...\\root\\launcher\\DshLauncher.exe","ConfigHostExe":"...\\root\\confighost\\DshConfigHost.exe",
+   "DaemonConfig":"...\\DshLauncherDaemon_Config.ps1","TrayJson":"...\\DshLauncher.json",
+   "DefaultsJson":"...\\defaults.json","InstallJson":"...\\install.json","BackupDir":"...\\_backup"}
+  ```
+  `ConvertFrom-Json` 读回的键序 = `InstallRoot,DataDir,LogDir,LauncherDir,DaemonDir,ConfigHostDir,
+  DaemonExe,TrayExe,ConfigHostExe,DaemonConfig,TrayJson,DefaultsJson,InstallJson,BackupDir`，**恰好 14 个**。
+- **人工 parity 抽查（daemon `-PrintPaths -OutFile` vs `pathprobe`，逐字段比对 14 个）**：
+  4 组输入，**全部 14/14 相同，0 处不一致** ——
+  ① `<t>\shop\launcher`（无 `<root>\data`）→ DataDir=`%APPDATA%\DshLauncher`；
+  ② 同上但建了 `<root>\data` → DataDir=`<t>\shop\data`；
+  ③ `<t>\fresh\launcher`（全新根，F1）→ `%APPDATA%\DshLauncher`；
+  ④ override=`<t>\altdata\`（带尾反斜杠）→ DataDir **逐字**保留尾反斜杠，5 个派生字段全部 `altdata\xxx`。
+  另用**编译后的 daemon exe**（`dist\dev-install\daemon\DshLauncherDaemon.exe`）跑同一组输入，
+  与 `pathprobe` 的输出 **`BYTE-IDENTICAL: True`**（两边都是单行 `ConvertTo-Json -Compress` 形式）。
+- **扩展 parity 矩阵（26 组，写脚本跑的）**：`=== parity summary: PASS=26  FAIL=0 ===`，覆盖
+  F1（含尾反斜杠 / 正斜杠 / 尾正斜杠 / `.` / `..` / 双分隔符 / 不存在的目录 / 相对 exeDir）、
+  F2/F4/F5、F3（普通 / 尾 `\` / 双 `\\` / 尾 `/` / 相对 / 相对+`\` / 单空格 / `C:`）、
+  F6（env / env+尾`\` / env+override）、退化输入（`C:\` 与 `C:` 两边都拒绝，rc 都是 1）。
+- **全量回归**：
+  - `Run-Tests.ps1` → `BuildRelease 68 / DaemonPaths 54 / Framework 40 / Layout 30 / Toolchain 5`，
+    **`断言 197 条，失败 0 条`**，退出码 0（与 T5 基线 197 完全一致，无回归）
+  - `node --test src\tools\test-page-logic.mjs` → `tests 16 / pass 16 / fail 0`，退出码 0
+- `git log --oneline -2` → `d193dc2 feat: add shared C# path resolver with cross-project tests`
+  / `ae633db docs: fix Task 5 interface field list (10 -> 14) ...`
 
 ---
 

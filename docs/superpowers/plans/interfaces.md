@@ -1156,7 +1156,176 @@ Get-TestSummary       ()                                           # @{Failures=
 
 ### T9 记录（ConfigHost 改造）
 
-_（待填写）_
+状态：完成
+提交：`f8c0333` feat(confighost): resolve config, data and daemon paths from install root
+　　　（本记录随下一个 docs 提交入库，与 T1–T8 记录同一约定）
+
+#### 与主表一致的部分
+
+`AppEnv` 的 10 个成员全部就位（`internal static`，与 `HostDir` 原有可见性一致）：
+
+| 成员 | 实际实现 | 与主表 |
+|---|---|---|
+| `Paths` | `public static ResolvedPaths Paths { get; } = PathResolver.Resolve(AppContext.BaseDirectory.TrimEnd('\\'))` | 一致 |
+| `HostDir` | 保留，`AppContext.BaseDirectory.TrimEnd('\\')`（`HostWindow` / `PageTest` 用它找 `wwwroot`） | 一致（保留） |
+| `InstallRoot` | `Paths.InstallRoot` | 一致 |
+| `ConfigFile` | `Paths.DaemonConfig` | 一致 |
+| `DaemonExe` | `Paths.DaemonExe` | 一致 |
+| `AutostartSrcDir` | `Paths.LauncherDir` | 一致 |
+| `DefaultsPath` | `Paths.DefaultsJson` | 一致 |
+| `BackupDir` | `Paths.BackupDir` | 一致（新增） |
+| `TrayJsonPath` | `Paths.TrayJson` | 一致（新增） |
+| `ConfigExists` | `File.Exists(ConfigFile)` | 一致 |
+
+`StartupDir`（`SpecialFolder.Startup`）与 `HostVersion` 保留原样，主表未列但也不该来自 `Paths`。
+
+`HostBridge.cs` 的四处改动：`_backup` → `AppEnv.BackupDir`（`:194`）；`JsonConfigPath()` → `AppEnv.TrayJsonPath`
+（`:371`）；`daemonExe` 兜底 → 相对形式 `daemon\DshLauncherDaemon.exe` 并统一过 `ToRelativeDaemonExe`；
+`ReadPortFromConfig()` 的向上找 `ConfigHost` 循环整体删除 → 直读 `AppEnv.ConfigFile`。
+
+`Program.cs`：`ReadPort()` 同样删除向上找循环 → 直读 `AppEnv.ConfigFile`；`--print-env` 增加
+`dataDir` / `trayJsonPath` / `backupDir` / `daemonExe` / `autostartSrcDir` 五行。
+
+`ConfigHost.csproj`：加 `<Compile Include="..\shared\PathResolver.cs" Link="PathResolver.cs" />`，
+**T2 的 `<Compile Remove="tests\**" />` 与 `<None Remove="tests\**" />` 原样保留**（下方构建证据验证仍生效）。
+`build.cmd` 未改（`dotnet publish` 按 csproj 编入）。
+
+`StartupManager.cs`：**零改动**（`git diff` 为空）。它的唯一路径输入是 `AppEnv.AutostartSrcDir`，
+现在指向 `launcher\`；`SourceNames` 的两个 `.lnk` 名保持不变。计划 Step 6 的判断正确。
+
+#### 与主表不一致的部分（必须逐条列出）
+
+1. **`AppEnv.ToRelativeDaemonExe(string)` 是主表没列的新增 `internal static` 成员。**
+   计划 Step 4 只写了「`SetOpenMode` 写相对路径」的规则，没给实现位置。放在 `AppEnv` 而不是
+   `HostBridge` 私有方法的理由：它是**路径规则**，与 `Paths` 同源；且可以单测（`HostBridge` 的
+   `SetOpenMode` 要落盘，单测会写用户数据目录）。规则与托盘 T8 的 `TrayConfig.ToRelativeDaemonExe`
+   逐条一致（绝对且在根下→截前缀；绝对且在根外→保留；相对→原样；null/空→空串），
+   **但没有跨程序集复用**：`TrayConfig` 的是 `internal`，ConfigHost 拿不到，这是 §0 记录里
+   已提醒过的限制，所以两份实现必须同步演进。
+2. **`SetOpenMode` 在数据目录不存在时改为「建目录」而不是「报错」。**
+   旧实现：`if (!Directory.Exists(dir)) return Fail("找不到托盘目录：" + dir);`。
+   新布局下 `DshLauncher.json` 落在**数据目录**（发行版 `%APPDATA%\DshLauncher\`），
+   首次安装/首次点「打开方式」时那个目录可能还没建出来，而本方法正是第一个想往里写的人。
+   改成 `Directory.CreateDirectory(dir)`；建不出来才 `Fail`。**这是一处行为放宽**，理由是
+   旧断言保护的「托盘目录缺失」场景在新布局下不再等价于配置错误。
+3. **`--print-env` 的输出行数从 7 行变 12 行。** 主表只要求「增加 `dataDir=` 一行」；
+   我顺带把 `trayJsonPath` / `backupDir` / `daemonExe` / `autostartSrcDir` 也打了出来，
+   因为它们是本次新增/语义变化的字段，排查「装错目录」时一次看全比再改一次便宜。
+   任何按行号/行数解析 `--print-env` 的下游会受影响（目前无）。
+4. **`SelfTest.cs` 的断言**不只是「值不需要改」，而是**必须改**（见下一条）。
+5. **⚠️ 计划 Step 7 的判断有误，已按实际情况修正。** 计划说「`:37` 的 `Directory.Exists(InstallRoot)`
+   与 `:131-132` 的 `*.tmp-*` 断言仍成立，不需要改」。前半句对，**后半句错**：
+   `:131` 查的是 `Directory.GetFiles(AppEnv.InstallRoot, "*.tmp-*")`，而 `ConfigEditor.WriteFileAtomically`
+   与 `SetOpenMode` 都把临时文件写在**目标文件所在目录** —— 配置与托盘 JSON 现在都在数据目录，
+   所以「安装根下无残留」变成了一条**永远为真的空断言**（假绿）。已改为同时检查
+   `Paths.DataDir` 与 `InstallRoot`。**这是本次唯一发现的计划缺陷，建议 lead 在计划里更正。**
+   另新增 8 条 AppEnv 关系断言（`Paths` 非空、configFile/defaultsPath/trayJsonPath/backupDir 在数据目录、
+   daemonExe 在 daemon 目录、autostartSrcDir = launcher 目录等），自检项从 33 条变 **42 条**。
+
+#### 主表未覆盖但下游可能需要知道的
+
+1. **`AppEnv.Paths` 是 `static` 只读、进程内只解析一次。** 它读 `AppContext.BaseDirectory` 与
+   `DSH_LAUNCHER_DATA`（走 `PathResolver.Resolve(exeDir)` 单参重载）。所以**同一个进程里改环境变量
+   不会生效** —— 测试要换数据目录必须换进程（本记录的做法就是每次起一个新进程）。
+   `TrayConfig.Load(ResolvedPaths)` 那种「注入路径」的重载 `AppEnv` **没有**，因为它是 `internal`
+   静态类且无实例状态；`AppEnvTests` 是把 `AppEnv.cs` 链接进测试项目来断言的。
+2. **`src/confighost/tests/ConfigHost.Tests.csproj` 新增了第三条 `Compile Include`：`..\AppEnv.cs`。**
+   `AppEnv` 只依赖 `PathResolver` + BCL（不碰 WebView2/WinForms），所以能像 `ConfigEditor` 一样单文件
+   链进来；`internal` 可见性因此天然满足。**不要把 `HostBridge.cs` 也链进来** —— 它依赖
+   `IRestartHost`/`DaemonController`/`EdgeAppDetector`，会连锁拖进半个宿主。
+3. **`ReadPortFromConfig` / `ReadPort` 现在都只读数据目录里的配置。** 旧行为（向上找 `ConfigHost` 目录）
+   在 Debug 产物下能歪打正着找到 `src\ConfigHost\..\DshLauncherDaemon_Config.ps1`；现在没有这条退路 ——
+   **在 `bin\Debug` 里直接跑 exe 读不到端口，这是预期行为**（数据目录里没配置就返回 0/「端口未知」）。
+   要本地验证端口读取，用 `DSH_LAUNCHER_DATA` 指一个放了配置的目录（本记录的验证证据就是这么做的）。
+4. **`HostBridge.SetOpenMode` 的 `daemonExe` 三条分支已在真实 exe 上逐条实测**（见验证证据）：
+   根下绝对值→相对、根外绝对值→保留、已是相对→原样。托盘 T8 的 `ResolveDaemonExe` 能读回这三种形式
+   （`Path.IsPathRooted` 分支 + `Path.Combine(root, v)` 分支），所以**写读闭环成立**。
+5. **`AppEnv` 保留了 4 个 `const`（`ConfigFileName` / `DaemonExeName` / `DaemonProcName` / `DefaultsFile`）。**
+   主表没列，但 `HostBridge.BackupConfigOnce`、`DaemonController.ProcName`、`SelfTest` 与新增的
+   `AppEnvTests` 都在用；删掉会扩大改动面。它们是**文件名**不是路径，不与 `Paths` 冲突。
+6. **`ConfigHost.csproj` 里新加的 `Compile Include` 用的是 `..\shared\PathResolver.cs`**（反斜杠，与
+   T2/T6 既有风格一致），不是计划 Step 8 写的 `..\shared\PathResolver.cs` 之外的变体。
+   注意本 csproj 已有 `<Compile Include="$(MSBuildProjectDirectory)*.cs" />` 显式 glob，
+   新增的链接项**不会**被它重复包含（不同路径）。
+7. **托盘侧无回归**：`TrayConfig` 的 `DaemonDirectory` 语义变更（T8 记录第 2 条）与本次无关；
+   ConfigHost 不读 `DshLauncher.json` 的 `daemonExe` 来推目录，只原样保留该键。
+
+#### 验证证据（实际跑过的命令与输出）
+
+- **红灯 A（转发关系）**：把 `ConfigFile` 改回 `Path.Combine(Paths.InstallRoot, ConfigFileName)`、
+  `AutostartSrcDir` 改回 `Path.Combine(Paths.InstallRoot, "autostart")` →
+  `dotnet test src\confighost\tests\ConfigHost.Tests.csproj` →
+  `失败! - 失败: 2，通过: 46，总计: 48`，**退出码 1**，失败项
+  `AppEnvTests.ConfigFile_IsInTheDataDirectory`、`AppEnvTests.AutostartSrcDir_IsTheLauncherDirectory`
+- **红灯 B（相对化规则）**：把 `ToRelativeDaemonExe` 里的 `if (!Path.IsPathRooted(v)) return v;`
+  改成无条件 `return v;`（即不做相对化）→ 同命令 →
+  `失败! - 失败: 2，通过: 46，总计: 48`，**退出码 1**，失败项
+  `ToRelativeDaemonExe_StripsTheInstallRootPrefix`、`ToRelativeDaemonExe_StripsThePrefixCaseInsensitively`
+- **绿灯（ConfigHost C#）**：`dotnet test src\confighost\tests\ConfigHost.Tests.csproj` →
+  `已通过! - 失败: 0，通过: 48，已跳过: 0，总计: 48`，**退出码 0**
+  - 基线 30 一条未减（`ConfigEditorTests` 10 + `FolderTargetTests` 6 + `PathResolverTests` 11 … 共 30），
+    新增 `AppEnvTests` **18** 条 → 48。满足 §1.0「不得降低」
+- **宿主构建**：`dotnet build src\confighost\ConfigHost.csproj -c Release` → **0 警告 0 错误**，退出码 0
+  （证明 T2 的 `tests\**` 排除仍生效：`AppEnvTests.cs` 没有被编进宿主 exe）
+- **`build.cmd`**：`src\confighost\build.cmd` → `[4/4] result / exe bytes: 62352658`，**退出码 0**；
+  产物 `dist\dev-install\confighost\DshConfigHost.exe` 存在、
+  `dist\dev-install\confighost\wwwroot\index.html` 存在、**恰好 6 个 dll**
+  （`WebView2Loader` `D3DCompiler_47_cor3` `PenImc_cor3` `PresentationNative_cor3`
+  `vcruntime140_cor3` `wpfgfx_cor3`）+ `default-config.ps1`
+- **`--print-env`（真实 exe，未设 `DSH_LAUNCHER_DATA`）**：
+  ```
+  installRoot=…\worktrees\refactor-layout\dist\dev-install
+  hostDir=…\dist\dev-install\confighost
+  dataDir=C:\Users\Anicomig\AppData\Roaming\DshLauncher
+  configFile=C:\Users\Anicomig\AppData\Roaming\DshLauncher\DshLauncherDaemon_Config.ps1
+  configExists=False
+  startupDir=C:\Users\Anicomig\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup
+  defaultsPath=C:\Users\Anicomig\AppData\Roaming\DshLauncher\defaults.json
+  trayJsonPath=C:\Users\Anicomig\AppData\Roaming\DshLauncher\DshLauncher.json
+  backupDir=C:\Users\Anicomig\AppData\Roaming\DshLauncher\_backup
+  daemonExe=…\dist\dev-install\daemon\DshLauncherDaemon.exe
+  autostartSrcDir=…\dist\dev-install\launcher
+  hostVersion=0.3.0
+  ```
+  —— 配置/默认值/托盘 JSON/备份全在数据目录，daemon exe 在 `daemon\`，自启源在 `launcher\`，逐条符合 §1.2
+- **`--selftest`（真实 exe，`DSH_LAUNCHER_DATA` 指向临时目录，配置为 UTF-8 BOM + 纯 LF）**：
+  `===== 42 通过 / 0 失败 =====`，**退出码 0**
+  （含新增的 8 条 AppEnv 关系断言 + 两条 `★` 只读铁律断言）
+  > 说明：本机**不需要** GUI/WebView2 —— `--selftest` 是纯控制台路径（`SelfTest.Run()` 不建窗口），
+  > 所以计划 Step 3 的「若需 GUI 就用单测代替」不适用，直接给了真实输出。
+  > 首次用 `default-config.ps1` **原样**当配置跑时出现 1 条 FAIL（`配置文件是 LF（无 CR） -> CR 个数=62`）——
+  > 那是我的夹具问题：模板本身是 CRLF，而 `_Common.ps1:369` 在写运行时配置时会
+  > `-replace "`r`n","`n"` 归一成纯 LF。按真实安装产物复刻夹具后 **42/0**。
+- **`SetOpenMode` 三条分支（真实 exe + `--openmode-test keep`，每次独立临时数据目录）**：
+  - 文件不存在（首次写）→ 落盘 `"daemonExe": "daemon\\DshLauncherDaemon.exe"`
+  - 旧值 = `<installRoot>\daemon\DshLauncherDaemon.exe`（绝对且在根下）→ 落盘 `daemon\\DshLauncherDaemon.exe`
+  - 旧值 = `C:\Other\DshLauncherDaemon.exe`（绝对且在根外）→ 落盘 `C:\\Other\\DshLauncherDaemon.exe`（保留）
+  - 旧值 = `daemon\DshLauncherDaemon.exe`（已相对）→ 原样保留
+  - 同时 `webPort` / `openMode` / `edgeAppId` 三键保留，JSON 仍是 CRLF + 无 BOM
+- **端口读取（两条路径都改了）**：
+  - `--detect-app`（走 `Program.ReadPort`），配置在临时数据目录且 `$CONFIG_PORT = 3999` → `usePort=3999`，退出码 0
+  - `--detect-app-bridge`（走 `HostBridge.ReadPortFromConfig`）同配置 → `{"ok":true,…}`，退出码 0
+  - **负例**：数据目录里没有配置 → `{"ok":false,"message":"端口未知，无法检测"}`（返回 0，不崩、不瞎猜）
+  - 对照：`dist\dev-install\DshLauncherDaemon_Config.ps1` 与
+    `dist\dev-install\confighost\DshLauncherDaemon_Config.ps1` **都不存在** —— 旧实现找的就是这两处，
+    证明「旧 walk 在新布局下必然静默找不到」
+- **向上找循环已绝迹**：`Select-String -Path src\confighost\*.cs -Pattern 'ConfigHost"'` → 仅 4 处，
+  全部是**注释**（`HostBridge.cs:598` `Program.cs:245` 说明该循环已删除）或无关的
+  `"DshConfigHost","WebView2"` 用户数据目录名（`HostWindow.cs:85` `PageTest.cs:91`）。
+  另用 `GetFileName\(dir\)|for \(int up = 0|up < 6` 扫全目录 → **0 处**
+- **全量 PS 回归**：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1`
+  → `Framework 40 / Layout 30 / PathParity 345 / Toolchain 5 …`，`断言 542 条，失败 0 条`，**退出码 0**
+  （与 §1.0 基线一致，无回归）
+- **托盘 C# 回归**：`dotnet test src\launcher\tests\Tray.Tests.csproj` →
+  `已通过! - 失败: 0，通过: 32，总计: 32`，**退出码 0**
+- **页面逻辑回归**：`node --test src\tools\test-page-logic.mjs` → `tests 16 / pass 16 / fail 0`，**退出码 0**
+- **编码 / 行尾**：改动的 6 个文件全部 `bareLF=0`（CRLF），BOM 状态与 HEAD 逐文件一致
+  （`AppEnv.cs` / `SelfTest.cs` 保留 BOM；`HostBridge.cs` / `Program.cs` / 两个 `.csproj` 无 BOM）。
+  新建的 `AppEnvTests.cs` 为 LF（与 T6/T7 建立的测试文件约定一致：`PathResolverTests.cs` 也是 LF）
+- **`git status --short`（提交后）** → 工作区干净（仅剩本 docs 记录待提交）
+- `git log --oneline -3` → `f8c0333 feat(confighost): resolve config, data and daemon paths from install root`
+  / `1e5f27d docs: record T8 tray signatures, DaemonDirectory semantic change and COM caveat`
+  / `f0ba23a docs: record T8 tray path resolution and shortcut self-heal`
 
 ---
 

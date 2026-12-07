@@ -1761,6 +1761,201 @@ _（B0–B2 已全部完成，B3 从这里开始）_
 
 ---
 
+### A2 记录（install.json 的唯一读写实现）
+
+状态：完成
+提交：`a644887` feat(scripts): single implementation for install.json read/write
+　　　（本记录单独提交，与 T1–T9 / A1 记录同一约定）
+
+#### 与主表一致的部分
+
+三个函数在 `scripts/_Common.ps1`（新增 137 行，插在「路径推导」之后、「端口 / 配置读取」之前），
+签名与计划 Task 2 的 Interfaces 块**逐字一致**：
+
+```powershell
+function Get-InstallJsonPath {
+    param([Parameter(Mandatory=$true)][string] $DataDir)
+}
+
+function Read-InstallJson {
+    param([Parameter(Mandatory=$true)][string] $DataDir)
+}
+
+function Write-InstallJson {
+    param(
+        [Parameter(Mandatory=$true)][string]   $DataDir,
+        [Parameter(Mandatory=$true)][string]   $InstallRoot,
+        [Parameter(Mandatory=$true)][string]   $Version,
+        [string[]] $Components = @(),
+        [string]   $InstalledAt = ''
+    )
+}
+```
+
+- `Get-InstallJsonPath` 返回 `<DataDir>\install.json`（用 `[System.IO.Path]::Combine`，§0.14）：一致
+- `Read-InstallJson` 返回 `$null`（**从不抛异常**）的四种情形全部覆盖：文件不存在 / 空文件 /
+  JSON 解析失败 / 顶层不是对象。`components` 一律 `@(...)` 成**数组**：一致
+- `Write-InstallJson`：建数据目录、**UTF-8 无 BOM**（走已有的 `Write-Utf8NoBom`）、返回文件路径；
+  `$InstalledAt` 为空时 `(Get-Date).ToString('o')`；字段顺序固定
+  `installRoot, version, components, installedAt`：一致
+- `-Components` 为空时按**入口文件是否存在**判定，且只按这张表（不读清单）：
+  `launcher`→`<root>\launcher\DshLauncher.exe`（Leaf）、
+  `confighost`→`<root>\confighost\DshConfigHost.exe`（Leaf）、
+  `daemon`→`<root>\daemon\DshLauncherDaemon.exe`（Leaf）、
+  `plugins`→`<root>\plugins\dsh-get-token-url`（**Container**）：一致
+- `scripts/Install.ps1`：保留 `-Version` 参数与 `build\components.json` 回退（拿不到写
+  `0.0.0-unknown` + WARN）；**写 install.json 仍在体检之前**；删掉了内联的
+  `$installRecord` + `Write-Utf8NoBom` 那一整段（§0.21）；插件提示行保留（`plugins\dsh-get-token-url\`
+  存在时打印 `dsh plugin add "<path>"`）：一致
+- `scripts/tests/InstallJson.Tests.ps1`：新建，覆盖计划 Step 1 的全部 6 组断言
+  （缺失→`$null` / 写读往返 4 项 / 坏 JSON→`$null` / 无 BOM / dev 数据目录不碰真机 APPDATA）：
+  一致（**13 条断言**）
+
+#### 与主表不一致的部分（必须逐条列出）
+
+- **无主表级不一致。** 以下是 5 处对**计划正文**的偏离（不是对主表/Interfaces 块的偏离），需 lead 与下游知悉：
+
+  1. **计划 Step 1 的测试示例用裸变量名（`$t` / `$data` / `$root` / `$path` / `$j` / `$bytes` /
+     `$before` / `$after` / `$repo` / `$real` / `$devData`），与 §0.12「临时变量一律加 `__dsh` 前缀」冲突。**
+     实现全部改成 `$__dsh` 前缀（断言文案与计划逐字相同）。这是必须的：`Run-Tests.ps1` 把所有
+     `*.Tests.ps1` dot-source 进**同一个作用域**，`$t` / `$path` 这类通用名会覆盖其它测试文件与
+     runner 的变量。
+
+  2. **计划 Step 1 的测试**没有**守卫（§0.5 同类陷阱）**：直接调用未定义的
+     `Read-InstallJson` 会抛 `CommandNotFoundException` 中止整个文件，红阶段只剩
+     「异常中止」一条，看不到到底缺什么。实现加了 3 个函数名存在性守卫
+     （`Get-Command` 收集缺失名 → `Assert-True` → `if (缺失) { return }`），红阶段因此报
+     `FAIL _Common.ps1 必须提供 3 个函数，缺少：Get-InstallJsonPath, Read-InstallJson, Write-InstallJson`，
+     **断言 2 条、失败 1 条、退出码 1**（真红）。建议把这条守卫补进计划正文。
+
+  3. **`_Common.ps1` 开了 `Set-StrictMode -Version 2.0`，测试里读 `$__dshJ.components` 会抛。**
+     与 `Scripts.Tests.ps1` 一样，测试 dot-source 后显式 `Set-StrictMode -Off`。
+     不关的话，一旦某条 JSON 缺字段，`$__dshJ.components` 抛错会中止文件、后面的断言全丢（假绿）。
+     实现里 `Read-InstallJson` 自身**不受 StrictMode 影响**：逐字段取值一律走
+     `$obj.PSObject.Properties['name']`，缺字段给空串 / 空数组，不抛。
+
+  4. **顶层「不是对象」的判定不能只靠 `ConvertFrom-Json` 的返回类型。**
+     PS 5.1 会把顶层单元素数组 `[{"installRoot":"x"}]` 管道展开成那个元素本身，
+     类型看起来仍是 `PSCustomObject`（实测）。实现先做**词法**检查：`$text.TrimStart()` 必须以
+     `{` 开头，否则 `$null`。这样 `[]` / `null` / `"str"` / `[{...}]` 四种退化输入全部返回 `$null`
+     （已逐条实测，见下方证据）。
+
+  5. **`Install.ps1` 里 `Write-InstallJson` 的返回值被 `| Out-Null` 吞掉，打印用的组件列表改为
+     `Read-InstallJson` 回读。** 原因：计划只要求「改成调用 `Write-InstallJson`」，但如果在这里
+     再抄一遍组件判定来打印，就会**重新引入第二份判定**（正是 §0.21 要消灭的东西）。
+     回读一次代价可忽略，且保证「打印的 == 文件里的」。计划 Step 4 没规定打印来源，
+     按主表「只留这一份实现」的精神处理。
+
+#### 主表未覆盖但下游可能需要知道的
+
+1. **`Read-InstallJson` 的返回值是新建的 `[PSCustomObject]`，永远四个字段齐全**（缺失字段给
+   空串 / 空数组），不是原始 JSON 对象。所以调用方可以无条件解引用
+   `$j.installRoot` / `$j.components`（**但测试里仍需 `Set-StrictMode -Off`**，因为属性来自
+   `PSObject` 而 StrictMode 2.0 对 PSCustomObject 的属性访问是宽松的 —— 实测只有访问**不存在**
+   的成员才抛；返回值保证四个都在，所以生产代码在 StrictMode 下安全）。
+2. **`components` 永远是数组**（`@($obj.components)`）：0 项 → 空数组（`.Count -eq 0`，
+   不是 `$null`），1 项 → 1 元素数组。下游别写 `if ($j.components)` 判空（空数组在 PS 里是
+   `$false`，但 `@()` 的 `.Count` 才可靠）。
+3. **A3 `Migrate.ps1` 注意**：
+   - 迁移后写记录请用 `Write-InstallJson -DataDir <目标数据目录> -InstallRoot <TargetRoot> -Version <v>`，
+     **不要传 `-Components`**（迁移的目标树里二进制是 Inno 刚装的，入口文件判定才是真相）；
+     若确实要指定，`-Components` 会**完全覆盖**探测结果（不做并集）。
+   - `Read-InstallJson` 是判断「有没有既有安装」的唯一入口；**别自己 `Get-Content | ConvertFrom-Json`**
+     （坏 JSON 会抛，而这里保证不抛）。
+4. **A6 `.iss` 生成器 / `[Code]` 三态检测注意**：
+   - 字段名固定 `installRoot` / `version` / `components` / `installedAt`，**按名字取，不依赖顺序**
+     （虽然顺序也固定）。
+   - 文件是 **UTF-8 无 BOM**，Inno 的 Pascal 侧读取请按无 BOM 处理；`components` 是 JSON 数组。
+   - 三态检测只该看 `installRoot`（或文件存在性），**不要**用它判断组件是否可用 ——
+     组件可用性按入口文件 `File.Exists` 判定（R3）。
+5. **`Write-InstallJson` 会建数据目录**（`New-Item -ItemType Directory -Force`），所以调用方不必先建。
+   它**不**校验 `-InstallRoot` 是否存在（允许"先写记录再落盘"的顺序，Inno 的 `[Files]` 之后才 `[Run]`）。
+6. **`Install.ps1` 的 `-DataDir` 语义未变**（§0.22）：A6 的 `[Run]` **不要传 `-DataDir`**，
+   否则发行安装会写进安装根而不是 `%APPDATA%`。本任务没有改这条路径。
+7. **新增测试文件 `InstallJson.Tests.ps1` 的断言数 = 13**，全量 PS 基线从 **704 → 717**。
+   文件排序在 `Framework.Tests.ps1` 与 `Layout.Tests.ps1` 之间，**不依赖**其它测试文件的副作用
+   （自建临时树、`finally` 清理），可单独 `-Filter InstallJson` 跑。
+
+#### 验证证据（实际跑过的命令与输出）
+
+- **红灯（真实，不是异常中止）**：实现前
+  `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1 -Filter InstallJson`
+  ```
+  ── InstallJson.Tests.ps1
+    FAIL  _Common.ps1 必须提供 3 个函数，缺少：Get-InstallJsonPath, Read-InstallJson, Write-InstallJson
+     断言 2 条，失败 1 条
+  断言 2 条，失败 1 条
+  ```
+  **退出码 1**
+- **绿灯（实现后，同一条命令）**：
+  ```
+  ── InstallJson.Tests.ps1
+     断言 13 条，失败 0 条
+  断言 13 条，失败 0 条
+  ```
+  **退出码 0**
+- **全量 PS 套件** `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1`：
+  ```
+  BuildRelease 71 / DaemonPaths 54 / E2E 83 / Framework 40 / InstallJson 13
+  / Layout 30 / PathParity 345 / Scripts 76 / Toolchain 5
+  断言 717 条，失败 0 条
+  ```
+  **退出码 0**（基线 704 + 本任务 13 = 717，逐文件与 §1.0 完全一致，无回归）
+- **其它三套**：
+  - `dotnet test src\launcher\tests\Tray.Tests.csproj` → `已通过! - 失败: 0，通过: 32，总计: 32`，退出码 0
+  - `dotnet test src\confighost\tests\ConfigHost.Tests.csproj` → `已通过! - 失败: 0，通过: 48，总计: 48`，退出码 0
+  - `node --test src\tools\test-page-logic.mjs` → `tests 16 / pass 16 / fail 0`，退出码 0
+- **BOM / 行尾**（三个被改动的 `.ps1`，`[System.IO.File]::ReadAllBytes($p)[0..2]`）：
+  ```
+  scripts\_Common.ps1                 BOM=239 187 191  CRLF=1323  bareLF=0
+  scripts\Install.ps1                 BOM=239 187 191  CRLF=156   bareLF=0
+  scripts\tests\InstallJson.Tests.ps1 BOM=239 187 191  CRLF=82    bareLF=0
+  ```
+- **dot-source / 解析**（§0.8）：
+  - `powershell -NoProfile -Command ". '.\scripts\_Common.ps1'"` → **退出码 0**，
+    且 `(Get-Command Write-InstallJson).Name` 等三行均输出函数名
+  - `powershell -NoProfile -Command ". '.\scripts\tests\InstallJson.Tests.ps1'"` → 退出码 0
+  - `Install.ps1` 不能 dot-source（会真的执行安装），改用 PS 5.1 的
+    `[System.Management.Automation.Language.Parser]::ParseFile(...)` → `Install.ps1 parse OK errors=0`，退出码 0
+- **`Read-InstallJson` 的退化输入（逐条实测，全部 `$null` 且不抛）**：
+  `missing file` / `empty file` / `[]` / `null` / `"str"` / `[{"installRoot":"x"}]` → **6/6 为 True**；
+  `{"installRoot":"x"}`（只有 1 个字段）→ 返回对象，`components` 是数组且 `.Count=0`，`installRoot=x`
+- **`Write-InstallJson` 的组件判定**：
+  - 四个入口都在 → `components` 4 项，含 `launcher` 与 `plugins`
+  - 只有 `launcher\DshLauncher.exe` → 1 项且**仍是数组**（`-is [array]` = True）
+  - 空根目录 → 0 项（空数组，非 `$null`）
+  - 显式 `-Components @('plugins') -InstalledAt 'FIXED-STAMP'` → 完全覆盖探测结果，
+    `installedAt` 逐字保留
+- **端到端（合成树）**：`dist\dev-install` 用 `robocopy /E` 复制到 `%TEMP%\dsh-a2-e2e2-*\app`，
+  然后
+  `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Install.ps1 -Root <temp>\app -DataDir <temp>\data -StartupDir <temp>\startup -Version 9.9.9`
+  → **退出码 0**，日志 `[安装记录] install.json ............... version=9.9.9, components=launcher, confighost, daemon`，
+  体检 21 项全 `ok`。产物 `<temp>\data\install.json`：
+  ```
+  bytes=356  first3=123,13,10  hasBOM=False
+  {
+      "installRoot":  "C:\\Users\\...\\Temp\\dsh-a2-e2e2-...\\app",
+      "version":  "9.9.9",
+      "components":  [ "launcher", "confighost", "daemon" ],
+      "installedAt":  "2026-12-07T21:53:54.1625981+08:00"
+  }
+  fields=4  order=installRoot,version,components,installedAt
+  ```
+  跑完 `Remove-Item -Recurse` → `cleaned=True`；**真机 `%APPDATA%\DshLauncher` 未变**
+  （mtime 仍是 19:34/19:35，且**没有** `install.json` —— 该目录的 3 个文件都是本任务之前就有的）
+- **插件分支端到端**：在合成树里建 `plugins\dsh-get-token-url\` 后重跑 →
+  `components` 变成 **4 项**（多出 `plugins`），且打印
+  `dsh plugin add "<temp>\app\plugins\dsh-get-token-url"`；退出码 0，已清理
+- `git log --oneline -3` / `git status --short` → 见下方「提交」
+
+#### 提交
+
+- 实现提交：`a644887` feat(scripts): single implementation for install.json read/write
+  （3 files changed, 228 insertions(+), 16 deletions(-)）
+- 本记录提交：紧随其后的 `docs: record A2 single install.json implementation`
+
+---
+
 ## §3 B0–B2 完结状态（2026-12-07）
 
 **11 个任务全部完成，704 + 32 + 48 + 16 断言全绿。**

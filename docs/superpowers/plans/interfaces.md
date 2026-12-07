@@ -610,7 +610,112 @@ Get-TestSummary       ()                                           # @{Failures=
 
 ### T5 记录（路径规则成文与 daemon 侧实现）
 
-_（待填写）_
+状态：完成
+提交：`9a89524` feat(daemon): resolve install root and data dir from own location
+　　　（本记录随下一个 docs 提交入库，与 T1–T4 记录同一约定）
+
+#### 与主表一致的部分
+- `docs/path-rules.md`：**新建**。含 R1/R2/R3、数据目录 4 步优先级（含"规则 3 用目录存在而非
+  `install.json` 存在"的理由）、**F1–F6 规范用例表**（与 §1.1 逐格一致，含 F6）、
+  **§1.2 的 14 个字段表**（含示例列）、`-PrintPaths` 诊断入口说明、"发行树不得含 `data\`"硬约束、
+  测试对照表。
+- 脚本级 `param()`：`-PrintPaths`（switch）、`-ExeDir <p>`、`-DataDir <p>`、`-OutFile <p>`：
+  **逐字一致**，且**是文件里第一条语句**（前面只有注释与 `[CmdletBinding()]`）。
+- `function Resolve-DaemonPaths { param([string] $ExeDir, [string] $DataDirOverride) }`：
+  一致（`$ExeDir` 带 `[Parameter(Mandatory=$true)]`，与计划 Step 4(c) 相同）。
+- 返回 **14 个字段、字段名与 §1.2 逐字一致**（见下方"实际产出的 14 个字段名"）。
+- `-PrintPaths` 短路位置：**在配置加载之前**（在 `$script:CONFIG_FILE` 赋值、`Test-Path` 配置、
+  `LOG_DIR` 创建、主循环之前），写一行 JSON 后 `exit 0`：一致。
+- `-OutFile` 给了就写文件，没给才写 stdout：一致。
+- `CONFIG_FILE` 改为 `$script:PATHS.DaemonConfig`、`LOG_DIR` 改为 `$script:PATHS.LogDir`：一致。
+- 环境变量 `DSH_LAUNCHER_DATA` 作为 override 的第二优先级来源：一致。
+- `scripts/tests/DaemonPaths.Tests.ps1` 覆盖 **F1–F6 全部六个用例**（含 F6 环境变量）：
+  一致（54 条断言）。
+
+**实际产出的 14 个字段名**（`ConvertTo-Json` 键序 = 下表顺序）：
+`InstallRoot` `DataDir` `LogDir` `LauncherDir` `DaemonDir` `ConfigHostDir` `DaemonExe` `TrayExe`
+`ConfigHostExe` `DaemonConfig` `TrayJson` `DefaultsJson` `InstallJson` `BackupDir`
+
+#### 与主表不一致的部分（必须逐条列出）
+- **无主表级不一致。** 以下是对**计划正文**的偏离（不是对 §1.1/§1.2 的偏离），需 lead 知悉：
+
+  1. **⚠️ 计划 Task 5 的 `Interfaces` 块只列了 10 个字段**（`InstallRoot; DataDir; LogDir; DaemonDir;
+     DaemonExe; DaemonConfig; TrayJson; DefaultsJson; InstallJson; BackupDir`），漏了
+     `LauncherDir` / `ConfigHostDir` / `TrayExe` / `ConfigHostExe`；而**同一任务的 Step 4(c)、
+     §1.2 与主表 §1.3 都说 14 个**。实现按 §1.2 输出 14 个。**建议把计划 Interfaces 块改成 14 个**
+     ——否则按计划 Interfaces 逐字实现的子代理会少 4 个字段，T7 parity 必红。
+  2. **`Resolve-DaemonPaths` 对 exeDir 的解析加了容错**。计划 Step 4(c) 写
+     `(Resolve-Path -LiteralPath $ExeDir).Path`，目录不存在时**抛终止异常**，`-PrintPaths`
+     因此无法用来探测"一个还不存在的目录"（诊断场景很常见）。实现改为
+     `try { Resolve-Path } catch { [System.IO.Path]::GetFullPath($ExeDir) }`。
+     **对已存在的目录，输出与计划版本完全一致**（同一个 `Resolve-Path` 规范化 + 去尾部 `\`）。
+  3. **exeDir 是驱动器根（如 `D:\`）时显式 `throw`**。`Split-Path -Parent 'D:'` 返回空串，
+     计划版本会拼出 `\launcher`、`\log` 这类假路径。主表未覆盖该输入，实现选择报错而非编造路径。
+  4. **计划 Step 2 的测试只对 F4/F5 断言了 `installRoot`，没断言 14 个字段**，也没验证
+     "`-PrintPaths` 不建日志目录、不读配置"。实现补上：14 字段集合断言 + 逐字段取值断言 +
+     `Assert-False (Test-Path <root>\log)` + **哨兵文件**（在数据目录放一个会被执行的
+     `DshLauncherDaemon_Config.ps1`，断言其副作用文件未生成）。断言数 13 → **54**。
+  5. **计划 Step 2 测试里的函数名 `Resolve-With` 是裸名**，会污染 `Run-Tests.ps1` 的共享作用域
+     （§0.12）。实现改为 `__Resolve-DshPathsProbe`（带 `__dsh` 前缀的变量同理）。
+
+#### 主表未覆盖但下游可能需要知道的
+- **`DataDir` 的 override 逐字使用，不做任何规范化**：不 `TrimEnd('\')`、不转绝对路径、不展开
+  `~`。传相对路径时 JSON 里就是相对路径。**T6 的 C# `Resolve(exeDir, dataDirOverride)` 必须同样
+  逐字使用**，否则 T7 parity 测试会在"override 带尾斜杠/相对路径"的用例上红。
+  （`DSH_LAUNCHER_DATA` 走同一条路径，同样不规范化。）
+- **`ExeDir` 会被规范化**：`Resolve-Path`（已存在时）或 `GetFullPath`（不存在时）→ 去掉尾部 `\`；
+  `InstallRoot` 是它的父目录，同样无尾部 `\`。所有 14 个路径**都不以 `\` 结尾**，分隔符是 `\`。
+- **`-PrintPaths` 的 JSON 是单行、UTF-8 无 BOM、`ConvertTo-Json -Compress`**，键序 = §1.2 表格顺序。
+  解析方不要依赖 BOM；T7 若要逐字节比较，注意 PS 用 `\` 而非 `/`。
+- **`Resolve-DaemonPaths` 纯解析，不创建任何目录、不写文件、不读配置**。唯一的外部输入是
+  `$env:DSH_LAUNCHER_DATA` 与 `$env:APPDATA`。**`$env:APPDATA` 为空时 `Join-Path` 会抛** ——
+  C# 侧应回退到 `Environment.GetFolderPath(SpecialFolder.ApplicationData)`。
+- **`-ExeDir` 同时决定 `$script:APP_DIR`**（优先级高于 `$PSScriptRoot` / `$ScriptRoot` / exe 路径），
+  所以 `-PrintPaths` 与生产路径走的是同一个变量，不会出现"探针一套、运行另一套"。
+- **正常路径（不带 `-PrintPaths`）实测**：配置文件从**数据目录**读（`<data>\DshLauncherDaemon_Config.ps1`）、
+  日志写 `<root>\log`。在临时树里放一个空数据目录跑 exe → 生成 `log\日志说明.txt` + 当日日志，
+  日志里 `Config file:` 指向数据目录，随后按既有行为打印
+  `FATAL: configuration is incomplete` 并 **exit 1**（**不是回归**：缺配置本来就 exit 1）。
+- `-PrintPaths -OutFile <p>` 的父目录必须已存在：`[System.IO.File]::WriteAllText` 不建目录，
+  父目录缺失会抛异常 → 退出码 1。
+- `scripts/tests/DaemonPaths.Tests.ps1` 的探针**一律走 `-PrintPaths -OutFile`**，从不依赖 stdout
+  （§1.3 T5 与计划的实测结论：`-noConsole` 宿主把 stdout 变成 MessageBox 并挂死）。
+- 编译后的 exe 若**不传 `-ExeDir`**，`$ScriptRoot` 在 PS2EXE 宿主里可用，仍能正确推出安装根
+  （已实测：`InstallRoot` = `dist\dev-install`）。
+
+#### 验证证据（实际跑过的命令与输出）
+- **红阶段**（实现前）`powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1 -Filter DaemonPaths`
+  → `断言 54 条，失败 51 条`，**退出码 1**；失败信息形如
+  `FAIL F1 -PrintPaths 必须以退出码 0 结束（期望 [0]，实际 [1]）`、
+  `FAIL F2 JSON 必须恰好 14 个字段（§1.2）（期望 [14]，实际 [1]）`
+- **绿阶段**（实现后，同一条命令）→ `断言 54 条，失败 0 条`，**退出码 0**
+- **全量回归** `Run-Tests.ps1`（无 filter）→
+  `BuildRelease 68 / DaemonPaths 54 / Framework 40 / Layout 30 / Toolchain 5`，
+  `断言 197 条，失败 0 条`，**退出码 0**（基线 143 + 本任务 54 = 197）
+- **重编译** `cmd /c src\daemon\build.cmd` → `Output file ...\dist\dev-install\daemon\DshLauncherDaemon.exe written`，
+  `Built ...`，**EXIT=0**，exe 存在（57856 字节）
+- **编译产物上验证 `-PrintPaths`（本任务的核心）**：
+  `Start-Process <exe> -ArgumentList @('-PrintPaths','-ExeDir','<repo>\dist\dev-install\daemon','-OutFile','<tmp>.json') -PassThru -NoNewWindow` + `WaitForExit(15000)`
+  → **`terminated=True exitcode=0 elapsedMs=250`**（**没有挂起**），输出文件 1709 字节、UTF-8 无 BOM，
+  内容为一行 JSON：`{"InstallRoot":"...\\dist\\dev-install","DataDir":"C:\\Users\\...\\AppData\\Roaming\\DshLauncher",
+  "LogDir":"...\\dist\\dev-install\\log", ... ,"BackupDir":"...\\_backup"}`
+- **编译产物上验证自动推导**（不传 `-ExeDir`）：
+  `<exe> -PrintPaths -OutFile <tmp>` → `terminated=True exitcode=0 elapsedMs=250`，
+  `InstallRoot=<repo>\dist\dev-install`、`DataDir=%APPDATA%\DshLauncher`、`DaemonDir=<repo>\dist\dev-install\daemon`
+- **`-PrintPaths` 无副作用**：跑完后 `Test-Path dist\dev-install\log` = **False**、
+  `Test-Path %APPDATA%\DshLauncher` = **False**（没建日志目录、没碰真机数据目录）
+- **正常路径未被 `-PrintPaths` 短路破坏**：临时树 `<t>\daemon` + `<t>\data` 跑 exe（无 `-PrintPaths`）
+  → `terminated=True exitcode=1 elapsedMs=240`，`<t>\log\日志说明.txt` 与
+  `<t>\log\dsh_daemon_2026-12-07-15-53_53.log` 生成，日志含
+  `Config file: <t>\data\DshLauncherDaemon_Config.ps1` / `Load error : missing file: ...` /
+  `FATAL: configuration is incomplete, refusing to start`（既有行为）
+- **stdout 模式（仅 .ps1）**：`powershell -File src\daemon\DshLauncherDaemon.ps1 -PrintPaths -ExeDir <t>\launcher`
+  → 退出码 0，stdout **恰好 1 行** JSON
+- **`node --test src\tools\test-page-logic.mjs`** → `tests 16 / pass 16 / fail 0`，**退出码 0**
+- **`dotnet test src\confighost\tests\ConfigHost.Tests.csproj`** → `已通过! - 失败: 0，通过: 19，总计: 19`，**退出码 0**
+- **编码**：`src\daemon\DshLauncherDaemon.ps1`、`scripts\tests\DaemonPaths.Tests.ps1` 均
+  **UTF-8 带 BOM + CRLF**（bare-LF=0）；`docs\path-rules.md` 为 **UTF-8 无 BOM + CRLF**
+  （与同目录 `docs\config-host.md` 一致）
 
 ---
 

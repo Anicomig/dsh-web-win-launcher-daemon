@@ -462,7 +462,122 @@
 
 ### T4 记录（PowerShell 测试基座）
 
-_（待填写）_
+状态：完成
+提交：`af9c8c8` test: add zero-dependency PowerShell test harness
+　　　（本记录随下一个 docs 提交入库，与 T1–T3 记录同一约定）
+
+#### 与主表一致的部分
+- `scripts/tests/TestFramework.ps1` **11 个函数**（`Add-Failure` `Assert-True` `Assert-False` `Assert-Equal`
+  `Assert-FileExists` `Assert-FileNotExists` `Assert-Contains` `Assert-Throws` `New-TestDir` `Remove-TestDir`
+  `Get-TestSummary`）：一致，签名逐字符合计划 Task 4 Step 3：
+  - `Add-Failure { param([string] $Message) }`
+  - `Assert-True { param($Condition, [string] $Message) }`
+  - `Assert-False { param($Condition, [string] $Message) }`
+  - `Assert-Equal { param($Expected, $Actual, [string] $Message) }`
+  - `Assert-FileExists { param([string] $Path, [string] $Message) }`
+  - `Assert-FileNotExists { param([string] $Path, [string] $Message) }`
+  - `Assert-Contains { param([string] $Haystack, [string] $Needle, [string] $Message) }`
+  - `Assert-Throws { param([scriptblock] $Action, [string] $Message) }`
+  - `New-TestDir { param([string] $Prefix = 'dsh-test') }`
+  - `Remove-TestDir { param([string] $Path) }`
+  - `Get-TestSummary { }`
+- 「全部不抛异常，只累积 `$script:Failures`（+ `$script:Assertions` 计数）」：一致
+- `Assert-Equal` 用 `-eq`（大小写不敏感，适合 Windows 路径）：一致
+- `New-TestDir` 返回 `%TEMP%\<prefix>-<guid>`；`Remove-TestDir` 对不存在的目录静默：一致
+- `Get-TestSummary` 返回 `@{ Failures = <int>; Assertions = <int> }`：一致（恰好两个键）
+- `scripts/tests/Run-Tests.ps1`：`-Filter <子串>`；跑同目录所有 `*.Tests.ps1`（按名排序、排除 `TestFramework.ps1`）；
+  每文件前打印 `── <文件名>`；结尾打印 `断言 N 条，失败 M 条`；任一失败 → 退出码 1；
+  **无匹配测试文件 → 退出码 0**：一致
+- 三个 `.ps1` 均 **UTF-8 with BOM + CRLF**（§0.1）：一致（`239 187 191`，bare-LF=0）
+
+#### 与主表不一致的部分（必须逐条列出）
+- **无签名级不一致。** 以下是对**计划正文**的 3 处偏离（不是对主表的偏离），需 lead 知悉：
+
+  1. **计划 Step 1 的 `Framework.Tests.ps1` 红灯是假的（§0.5 同类陷阱）。**
+     计划版本直接调用尚未定义的 `Assert-False` / `Assert-Throws` / `New-TestDir` 等。
+     实测：调用不存在的函数抛的是**非终止** `CommandNotFoundException`，它既不中止脚本、
+     也不写入 `$script:Failures` —— 计划 Step 2 声称的 "Expected: FAIL" 实测是
+     **`Assertions=23 Failures=0`、退出码 0（绿）**。
+     实现改为：先 `Get-Command` 逐个断言 11 个函数都在，缺失则 `Assert-True` 报失败后 `return`。
+     现在红灯真实：`Assertions=1 Failures=1`，退出码 1。
+     **建议把这条守卫写进计划 Step 1。**
+
+  2. **计划 Step 1 的 `$script:Failures.Clear()` 会抹掉其他文件的真实失败（假绿）。**
+     `Run-Tests.ps1` 把所有 `*.Tests.ps1` dot-source 进同一作用域，失败列表共享；
+     `Framework.Tests.ps1` 按字母序排在 `BuildRelease.Tests.ps1` **之后**、`Layout/Toolchain` 之前，
+     它一 `Clear()` 就会把 BuildRelease 的真实失败一起清掉，随后 `Layout/Toolchain` 全绿 →
+     runner 报「失败 0 条」、退出码 0。实现改为 `Invoke-FailureProbe`：只按前后差值
+     `RemoveAt` 掉探针自己新增的条目，其他文件的失败原样保留。
+     **建议计划 Step 1 不要用 `Clear()`，或注明「测试文件不得清空共享失败列表」。**
+
+  3. **计划 Step 4 没提作用域隔离，但 dot-source 会串变量。**
+     实测 `Framework.Tests.ps1` 里的 `$assertionsBefore` 覆盖了 runner 的同名局部变量，
+     导致该文件被算成 **15** 条断言而不是 40（总数却是对的 143）。
+     实现：每个文件放进 `Invoke-TestFile` 函数作用域执行，且 runner 局部变量统一加 `__dsh` 前缀。
+     隔离后逐文件 68 / 40 / 30 / 5 = 143，正确。
+     **建议计划 Step 4 注明「每文件在函数作用域内 dot-source，runner 局部变量避免与测试文件撞名」。**
+
+- **一处对计划签名的**非**偏离但需说明**：`Assert-Throws` 内部显式钉住 `$ErrorActionPreference = 'Continue'`。
+  原因：`Run-Tests.ps1` 在脚本作用域设了 `Stop`，而计划 Step 2 的单文件手动命令没有 ——
+  不钉住的话同一条断言在两种入口下结果不同。钉住后语义与 Pester `Should -Throw` 一致：
+  只认**终止性**错误（需要捕获非终止错误请在脚本块里自带 `-ErrorAction Stop`）。
+
+#### 主表未覆盖但下游可能需要知道的
+- **`Run-Tests.ps1` 的 `-Filter` 匹配的是文件名（`-like '*<Filter>*'`），不是路径也不是内容。**
+  `-Filter Layout` → 只跑 `Layout.Tests.ps1`；`-Filter NoSuchTest` → 打印「（没有匹配的测试文件）」，
+  `断言 0 条，失败 0 条`，**退出码 0**。
+- **测试文件抛未捕获异常会被记成一条失败**，打印
+  `FAIL 测试文件抛出未捕获异常：<文件名> — <消息>`，该文件行尾追加「（异常中止）」，
+  runner 退出码 1。**不会**再出现「异常中止但退出 0」的假绿。
+- **断言库的初始化是幂等的**（`$script:Failures` / `$script:Assertions` 为 `$null` 才初始化），
+  所以 `Run-Tests.ps1` 先 dot-source、各测试文件开头再 dot-source 一次不会清零计数。
+- **`Assert-Contains` 是字面量子串匹配**（`IndexOf` + `OrdinalIgnoreCase`），不是 `-like` ——
+  needle 里的 `[` `]` `*` `?` 不会被当通配符。现有 T1/T2/T3 测试只用普通子串，行为不变。
+- **`New-TestDir` 会把 prefix 里的非 `[\w-]` 字符替换成 `_`**（目录名合法性），
+  空/空白 prefix 回退为 `dsh-test`。
+- **`Remove-TestDir` 对 `$null` / 空串 / 不存在的目录全部静默**，可安全放进 `finally`。
+- 全量跑一遍约 **10–15s**（`BuildRelease.Tests.ps1` 会跑三条 `build.cmd`，占绝大部分时间）。
+- 逐文件断言数基线（后续任务改测试时对照）：BuildRelease **68** / Framework **40** / Layout **30** / Toolchain **5**，
+  合计 **143**。
+
+#### 验证证据（实际跑过的命令与输出）
+- **红灯（真实）**：把 `TestFramework.ps1` 还原成 T1 骨架后
+  `powershell -NoProfile -ExecutionPolicy Bypass -Command ". .\scripts\tests\TestFramework.ps1; . .\scripts\tests\Framework.Tests.ps1; ... if($script:Failures.Count){exit 1}"`
+  → `FAIL  TestFramework.ps1 必须提供 11 个函数，缺少：Assert-False, Assert-FileExists, Assert-FileNotExists, Assert-Throws, New-TestDir, Remove-TestDir, Get-TestSummary`
+  ，`Assertions=1 Failures=1`，**退出码 1**
+- **绿灯**：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1` →
+  ```
+  ── BuildRelease.Tests.ps1
+     断言 68 条，失败 0 条
+  ── Framework.Tests.ps1
+     断言 40 条，失败 0 条
+  ── Layout.Tests.ps1
+     断言 30 条，失败 0 条
+  ── Toolchain.Tests.ps1
+     断言 5 条，失败 0 条
+  断言 143 条，失败 0 条
+  ```
+  **退出码 0**
+- **runner 真会红**（临时加 `ZzProbe.Tests.ps1`，含 2 条故意失败）→ `断言 2 条，失败 2 条`，**退出码 1**；
+  删除探针后 `Test-Path` = False
+- **异常路径**（临时加 `ZzThrow.Tests.ps1` 中途 `throw`）→
+  `FAIL  测试文件抛出未捕获异常：ZzThrow.Tests.ps1 — 测试文件自己炸了`，
+  `断言 1 条，失败 1 条（异常中止）`，**退出码 1**
+- `-Filter Layout` → 只 `── Layout.Tests.ps1`，`断言 30 条，失败 0 条`，退出码 0
+- `-Filter NoSuchTest` → `（没有匹配的测试文件）`，`断言 0 条，失败 0 条`，**退出码 0**
+- `-Filter Framework` → 只 `── Framework.Tests.ps1`，`断言 40 条，失败 0 条`，退出码 0
+- **幂等验证**：连续 dot-source 两次后 2 条断言仍计 2（`Assertions=2 Failures=0`，退出码 0）
+- **两种入口一致性**：`-File Run-Tests.ps1` 与计划式手动 `-Command` 下 `Framework.Tests.ps1` 均 `Assertions=40 Failures=0`
+- **BOM / 行尾**（三个文件）：
+  `TestFramework.ps1 BOM=239 187 191 CRLF=102 bareLF=0` /
+  `Run-Tests.ps1 BOM=239 187 191 CRLF=87 bareLF=0` /
+  `Framework.Tests.ps1 BOM=239 187 191 CRLF=151 bareLF=0`
+- **dot-source 解析检查**（§0.8）：三个文件单独 `. <file>` 均 **退出码 0**（无 ParseException）
+- **回归**：
+  - `node --test src\tools\test-page-logic.mjs` → `tests 16 / pass 16 / fail 0`，退出码 0
+  - `dotnet test src\confighost\tests\ConfigHost.Tests.csproj` → `已通过! 失败: 0，通过: 19，总计: 19`，退出码 0
+    （§0.6 的 Medium 完整性修复生效，不再出现 T2 记录里的 `Win32Exception (5)`）
+  - T1/T2/T3 三个既有测试文件经 `Run-Tests.ps1` 全通过（68 / 30 / 5，失败 0）
 
 ---
 

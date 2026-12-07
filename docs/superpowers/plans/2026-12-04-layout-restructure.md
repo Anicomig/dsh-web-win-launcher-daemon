@@ -870,9 +870,18 @@ git commit -m "test: add zero-dependency PowerShell test harness"
 - Produces:
   - `docs/path-rules.md` —— R1/R2/R3 + 数据目录规则的成文表述，含**规范用例表**（见下），PS 与 C# 两套实现的共同依据
   - `src/daemon/DshLauncherDaemon.ps1` 新增：
-    - `function Resolve-DaemonPaths { param([string] $ExeDir, [string] $DataDirOverride) }` —— 返回 `[PSCustomObject]@{ InstallRoot; DataDir; LogDir; DaemonDir; DaemonExe; DaemonConfig; TrayJson; DefaultsJson; InstallJson; BackupDir }`
+    - `function Resolve-DaemonPaths { param([string] $ExeDir, [string] $DataDirOverride) }` —— 返回 **[PSCustomObject]，14 个字段，逐个照抄 `interfaces.md` §1.2**：
+      `InstallRoot` `DataDir` `LogDir` `LauncherDir` `DaemonDir` `ConfigHostDir`
+      `DaemonExe` `TrayExe` `ConfigHostExe` `DaemonConfig` `TrayJson` `DefaultsJson`
+      `InstallJson` `BackupDir`
+      > **不要再按本节任意一段旧列表实现**。早期版本这里漏写了
+      > `LauncherDir` / `ConfigHostDir` / `TrayExe` / `ConfigHostExe` 四个字段；
+      > T7 的跨语言 parity 测试按 14 个比对，少一个就红。
+      > **以 `interfaces.md` §1.2 为唯一准据。**
     - `param([switch] $PrintPaths, [string] $ExeDir, [string] $DataDir, [string] $OutFile)` —— 脚本级参数。`-PrintPaths` 时只解析并把一行 JSON 写到 `-OutFile`（未给则写 stdout）后 `exit 0`，**不读配置、不建日志目录、不进主循环**。`-OutFile` 是给 `-noConsole` 编译的 EXE 用的（它没有 stdout，写 stdout 会挂住）。
     - 环境变量 `DSH_LAUNCHER_DATA` 作为 override 的来源（`$DataDirOverride` 为空时读它）。
+    - **override 值按原样使用**（不 `TrimEnd('\')`、不做绝对化），只有 `ExeDir` 会被规范化 ——
+      C# 侧必须同样处理，否则 T7 在带尾斜杠 / 相对路径的用例上会不一致。
 
 - [ ] **Step 1: 写 `docs/path-rules.md`**
 

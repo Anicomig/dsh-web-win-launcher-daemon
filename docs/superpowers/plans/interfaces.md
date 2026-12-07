@@ -122,7 +122,7 @@
 
 | 套件 | 命令 | 断言数 |
 |---|---|---|
-| PowerShell | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1` | **704**（BuildRelease 71 / DaemonPaths 54 / E2E 83 / Framework 40 / Layout 30 / PathParity 345 / Scripts 76 / Toolchain 5） |
+| PowerShell | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1` | **717**（BuildRelease 71 / DaemonPaths 54 / E2E 83 / Framework 40 / InstallJson 13 / Layout 30 / PathParity 345 / Scripts 76 / Toolchain 5） |
 | 托盘 C# | `dotnet test src\launcher\tests\Tray.Tests.csproj` | **32**（16 路径 + 8 TrayConfig + 5 ShortcutSelfHeal + 3 ComponentPresence） |
 | ConfigHost C# | `dotnet test src\confighost\tests\ConfigHost.Tests.csproj` | **48**（19 原有 + 11 路径 + 18 T9 AppEnv） |
 | 页面逻辑 | `node --test src\tools\test-page-logic.mjs` | **16** |

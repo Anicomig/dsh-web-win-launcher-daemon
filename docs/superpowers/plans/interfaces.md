@@ -36,11 +36,19 @@
 5. **测试的红灯必须真实**：`& <不存在的脚本>` 抛 `CommandNotFoundException` 会**中止 `try` 块却不记录失败**，
    导致假绿。任何"先断言某个文件存在再调用它"的测试，**必须显式 `Test-Path` + `Assert-True` 守卫**，
    并用 `if (...) { ... }` 包住后续调用。
-6. **本 worktree 已设为 Medium 完整性**（2026-12-04 由 lead 执行
-   `icacls <worktree> /setintegritylevel "(OI)(CI)Medium"`）。
-   此前从 `F:\...\projectForDP` 继承的 **Low** 标签会让 `dotnet test` 的 testhost
-   `Win32Exception (5): 拒绝访问` 而中止（与代码无关）。现已修复，`dotnet test` 正常
-   （实测 `ConfigHost.Tests` 19/19 通过）。若后续又出现该错误，重跑上面那条 `icacls` 即可。
+6. **本 worktree 与主检出都已设为 Medium 完整性**（2026-12-07 由 lead 执行
+   `icacls <path> /setintegritylevel "(OI)(CI)Medium"`）。
+   **这不止影响 `dotnet test`** —— 2026-12-07 合并后实测：主检出继承
+   `F:\...\projectForDP` 的 **Low** 标签，导致 `pathprobe.exe` 里的
+   `Directory.Exists(<tmp>\...\data)` **返回 false**（Low 进程读不到 Medium
+   临时目录下新建的子目录），于是数据目录判定回退到 APPDATA，
+   PathParity 出现 28 条假失败。
+   > 症状识别：**同一份 dll**，用 `xxx.exe` 启动得到 APPDATA，
+   > 用 `dotnet xxx.dll` 启动得到正确值 —— 这不是代码问题，是完整性级别。
+   > 把产物复制到 `%TEMP%` 下运行就正常，也是同一征兆。
+   修复：对**每个检出**（主检出 + 各 worktree）都执行一次上面那条 `icacls`。
+   迁移到新机器 / 新克隆后要重做。
+
 7. **`src/launcher/build.cmd` 编译完必须 `icacls <exe> /setintegritylevel Medium`** ——
    低完整性的托盘 exe 会**静默注册不上托盘图标**（`Shell_NotifyIcon` 返回 ACCESS_DENIED）。
    `src/daemon/build.cmd` 同理。

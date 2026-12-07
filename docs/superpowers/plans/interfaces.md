@@ -114,7 +114,7 @@
 
 | 套件 | 命令 | 断言数 |
 |---|---|---|
-| PowerShell | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1` | **618**（BuildRelease 68 / DaemonPaths 54 / Framework 40 / Layout 30 / PathParity 345 / Scripts 76 / Toolchain 5） |
+| PowerShell | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1` | **704**（BuildRelease 71 / DaemonPaths 54 / E2E 83 / Framework 40 / Layout 30 / PathParity 345 / Scripts 76 / Toolchain 5） |
 | 托盘 C# | `dotnet test src\launcher\tests\Tray.Tests.csproj` | **32**（16 路径 + 8 TrayConfig + 5 ShortcutSelfHeal + 3 ComponentPresence） |
 | ConfigHost C# | `dotnet test src\confighost\tests\ConfigHost.Tests.csproj` | **48**（19 原有 + 11 路径 + 18 T9 AppEnv） |
 | 页面逻辑 | `node --test src\tools\test-page-logic.mjs` | **16** |
@@ -1698,4 +1698,42 @@ BuildRelease 71 / DaemonPaths 54 / E2E 83 / Framework 40 / Layout 30 / PathParit
 
 ### A1–A11 记录（B3–B4）
 
-_（B0–B2 全部完成后再启用）_
+_（B0–B2 已全部完成，B3 从这里开始）_
+
+---
+
+## §3 B0–B2 完结状态（2026-12-07）
+
+**11 个任务全部完成，704 + 32 + 48 + 16 断言全绿。**
+
+| 任务 | 提交 | 关键产出 |
+|---|---|---|
+| T1 | `fb860e0` | `build/Check-Toolchain.ps1` |
+| T2 | `95e4608` | 49 文件归位 `src/{launcher,confighost,daemon,tools}` |
+| T3 | `65f5ddb` | `build/components.json` + `Build-Release.ps1` |
+| T4 | `af9c8c8` | `TestFramework` 11 函数 + `Run-Tests.ps1` |
+| T5 | `9a89524` | daemon `Resolve-DaemonPaths`（14 字段）+ `docs/path-rules.md` |
+| T6 | `d193dc2` | `src/shared/PathResolver.cs` + `pathprobe` |
+| T7 | `d2538ed` | `PathParity.Tests.ps1`（345 断言，零分歧） |
+| T8 | `109e35b` | 托盘 `Paths` + `ShortcutSelfHeal` + R3 降级 |
+| T9 | `f8c0333` | `AppEnv` 全量改指新布局 |
+| T10 | `4655dca` | `Get-DataDir` / `Get-Layout`(22 字段) / `Merge-ConfigFromOld` |
+| T11 | `d42259f` | `E2E.Tests.ps1`（83 断言） |
+
+**lead 在核验中额外发现并修复的 5 处（均已提交）：**
+
+| 问题 | 提交 | 影响 |
+|---|---|---|
+| `Join-Path` 在不存在盘符返回空，与 C# 分叉 | `9ef88f1` | 跨语言路径不一致 |
+| T5 计划的 Interfaces 只列 10 字段（应 14） | `ae633db` | 后续子代理会漏 4 个字段 |
+| `--selftest` 在无配置时崩溃（`KeyNotFoundException`） | `6b2dc0c` | 全新机器上自检直接崩 |
+| `Fixed` / `Initialization` 缺 `-DataDir` → 改错配置文件且 exit 0 | `5f1a77c` | 完成标准 #10 静默失效 |
+
+**B3 开工前的已知口径局限（子代理如实报告，未掩饰）：**
+1. **#6「dev 跑完不碰真机 APPDATA」**：本机 `%APPDATA%\DshLauncher` 从未存在，靠哨兵文件 + 指纹探针成立，**未在真实已安装机器上验证**。
+2. **#8「托盘自愈 4 个 .lnk」**：本机有一个真实托盘实例占用单实例互斥体，启动的托盘按设计 exit 0，**未在真实桌面会话观察自愈**。间接证据：`ShortcutSelfHealTests` 5 条 + E2E 的 4 个 `.lnk` 断言。
+3. **测试顺序耦合**：`BuildRelease.Tests` 新增的 3 条断言只有在 dev 树存在 `launcher\*.lnk` 时才红，而 `.lnk` 由 E2E 创建。**CI 单跑 `-Filter BuildRelease` 需先跑一次 E2E。**
+
+**B3 需要接手的两件事：**
+- A2 要把 `Install.ps1` 里**内联**的 `install.json` 写入抽成 `Write-InstallJson`（§0.21）。
+- A6 的 `[Run]` 调 `Install.ps1` 时**不要传 `-DataDir`**（§0.22），否则发行安装会写进安装根。

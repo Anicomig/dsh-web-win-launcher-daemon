@@ -1523,7 +1523,176 @@ InstallJson PluginsDir
 
 ### T11 记录（端到端验收）
 
-_（待填写）_
+状态：完成
+提交：`d42259f` test: end-to-end coverage for dev tree, relocation and APPDATA isolation
+　　　`853ff7b` fix(build): stage autostart VBS and runtime dlls, keep install-time .lnk out of release
+
+#### 与主表一致的部分
+
+- `scripts/tests/E2E.Tests.ps1` 产出：一致。**83 条断言**，覆盖主表 §1.3 T11 行的三件事：
+  dev 树跑通 / 搬走仍可用 / 真机 APPDATA 逐字节不变。
+- 用 `[System.IO.Path]::Combine` 拼路径（§0.14）、临时变量 `__dsh` 前缀（§0.12）、
+  未调用 `$script:Failures.Clear()`：一致。
+- `-StartupDir` 全程指向临时目录，测试从未触碰真实启动文件夹：一致。
+- 未改动 §1 主表（本轮只填 §2）。
+
+#### 与主表不一致的部分（必须逐条列出）
+
+无签名级不一致。**三处对计划 Task 11 Step 1 示例代码的偏离**（都是让测试真的能红）：
+
+1. **计划里的 `& <exe> -PrintPaths -OutFile $out` 拿不到退出码，也拿不到输出文件。**
+   daemon 是 PS2EXE `-noConsole` 的 **Windows 子系统**程序，`&` 调用不等待它结束就返回
+   （实测 `$LASTEXITCODE` 为空，紧接着读 `-OutFile` 时文件还没写出来）。已改为
+   `Start-Process -Wait -PassThru` 拿真实 `ExitCode`。
+2. **计划里的 `& powershell ... 2>&1 | Out-Null` 在 `Run-Tests.ps1` 下可能抛 NativeCommandError。**
+   runner 设了 `$ErrorActionPreference='Stop'`，对原生 stderr 做管道重定向会把真实失败变成
+   「测试文件抛出未捕获异常」。已改为 `Start-Process -RedirectStandardOutput/-RedirectStandardError`
+   再读文件，并用 `[Text.Encoding]::Default`（本机 GBK）解码，失败时把输出尾部拼进断言消息。
+3. **计划用「只比哈希」证明配置未被修改 —— 这条能假绿。** 实测把 `_Common.ps1` 的
+   `if (Test-Path $Layout.ConfigPs1)` 改成 `if ($false)`（即 Install/Initialization 无条件重建配置），
+   哈希断言**仍然全绿**：`Write-Utf8Bom` 用同样内容重写，SHA256 一模一样。
+   已改为 `Get-DshFileStamp`（SHA256 + 字节数 + `LastWriteTimeUtc.Ticks`）。改完后同一条变异
+   稳定失败 2 条（哈希相同、mtime 不同），见验证证据「红灯 C」。
+   这条也说明完成标准 #10 的「不修改」在字节层面**不足以**被哈希证明。
+
+#### 主表未覆盖但下游可能需要知道的
+
+1. **本任务修好了三个真实缺陷**（都是写 E2E 时暴露的 silent-green，不是 T11 引入的）：
+   - `src/launcher/build.cmd` 从未把 `LaunchDshLauncherDaemon.vbs` staging 进
+     `dist\dev-install\launcher\`。后果：`Install.ps1` 建不出
+     `launcher\LaunchDshLauncherDaemon.lnk`，体检判 FAIL、**退出码 1**，dev 树只装出 3 个 `.lnk`。
+     这直接违反完成标准 #3（dev 树与发行树同构）。已在 build.cmd 末尾 `copy` 并检查存在性。
+   - `src/confighost/build.cmd` 只检查 exe 与 `wwwroot\index.html`。`dotnet publish` 是**增量**的：
+     `%PUB%` 里缺 dll 时 MSBuild 认为输出已是最新、不会补回，脚本照样打印 `staged into ...`
+     并 **exit 0**，而 dev 树的 `confighost\` 静默丢掉全部 6 个原生 dll（`DshConfigHost.exe` 起不来）。
+     实测复现：删掉 `%PUB%` 的 6 个 dll 后跑旧 build.cmd → `EXIT=0`、`dev dll count=0`。
+     已改为校验 6 个 dll → 缺失则 `rmdir %PUB%` 强制一次干净 publish → 重新 staging →
+     逐个 `if not exist` 检查（缺任何一个 `exit /b 1`）。
+   - `build/Build-Release.ps1` 在 dev 树里存在 `launcher\*.lnk` 时会**把它们复制进发行树**。
+     那两个 `.lnk` 是 `Install.ps1` 安装期生成的，内部是**指向开发者机器**的绝对路径；
+     开发机跑过一次 Install / E2E 之后再组装，发行树就带上死链。
+     已改为这两项只从 `src\launcher` 解析（那里永远没有 → 走既有的 `InstallTimeShortcuts`
+     WARN 跳过分支）。修复后发行树 `launcher\` 恰好是 `DshLauncher.exe` + `LaunchDshLauncherDaemon.vbs`，
+     与 §0.9 一致。
+2. **`BuildRelease.Tests.ps1` 增加 3 条断言**（68 → 71）钉住上面第 3 个缺陷：
+   两个 `.lnk` 必须 `Assert-FileNotExists`，且发行树 `launcher\` 的文件名集合必须**恰好**
+   是 `DshLauncher.exe,LaunchDshLauncherDaemon.vbs`。**这一条只有在 dev 树里真的存在
+   `launcher\*.lnk` 时才会红** —— 顺序上 `BuildRelease.Tests.ps1` 排在 `E2E.Tests.ps1` 之前，
+   而 E2E 会建出那两个 `.lnk` 并留在 `dist\dev-install\` 里，所以**第二次**跑全量才覆盖到它。
+   这是测试间的顺序耦合，已实测（见红灯 D）；若要 CI 单跑 `-Filter BuildRelease`，
+   需先让 dev 树存在 `.lnk`（跑一次 E2E 或 Install）。
+3. **E2E 自己会改 dev 树**：它会跑 `Install.ps1`（写 `dist\dev-install\data\*`、4 个 `.lnk`、`log\`）、
+   跑 `Initialization.ps1`、跑一次 `Fixed.ps1 -Fix 1`（写 `<dev>\data\_backup\<stamp>-fixed\`）。
+   这是有意的（计划 Step 3 要求「复用安装脚本本身」），但意味着 **E2E 不是只读测试**。
+   `dist/` 已在 `.gitignore` 里，不会污染工作区。
+4. **`Invoke-DshProcess` / `Get-DshFingerprint` / `Get-DshFileStamp` 是本文件内的私有函数**
+   （dot-source 会导入共享作用域）。下游若要「跑原生进程拿退出码+输出」，照抄即可，
+   **不要 dot-source 本测试文件**（会连 83 条断言一起执行）。
+5. **真机 `%APPDATA%\DshLauncher` 在本机不存在**（E2E 跑完仍不存在）。所以
+   Review Focus #3 那条断言在本机靠**哨兵文件**成立，而不是靠真实用户数据。
+   为避免「指纹恒为空 → 没变 → 假绿」，额外加了两条**指纹探针**断言：新增一个文件指纹必须变、
+   删掉后必须复原。本机实测 3 条全过。
+6. **`Fixed -Fix 1` 依赖 `confighost\default-config.ps1`**，且它会重置 `$CONFIG_PORT` 为模板值。
+   E2E 因此先故意把 `$CONFIG_PORT` 改成 3999 再跑 Fixed，断言「被模板值覆盖 + 留下 `.bak`」——
+   这是完成标准 #10 后半句（「只有 Fixed 会整体覆盖，且先备份」）的机械证据。
+7. **E2E 依赖 `DshConfigHost.exe --print-env`**（T9 加的输出）验证配置窗口也跟着搬。
+   该命令是纯控制台路径，本机 177ms、退出码 0，不需要 GUI/WebView2。
+
+#### 验证证据（实际跑过的命令与输出）
+
+**红灯 A（真实、非测试写错）** —— 首次 `Run-Tests.ps1 -Filter E2E`：
+```
+  FAIL  dev 树的 launcher\ 必须含 LaunchDshLauncherDaemon.vbs（文件不存在：…\dist\dev-install\launcher\LaunchDshLauncherDaemon.vbs）
+  FAIL  dev 初始化必须成功（Install.ps1 退出码 0） — 输出尾部: … 快捷方式目标不存在: …\launcher\LaunchDshLauncherDaemon.vbs（期望 [0]，实际 [1]）
+  FAIL  安装必须生成 launcher\LaunchDshLauncherDaemon.lnk（文件不存在）
+  FAIL  重复安装必须成功（幂等）（期望 [0]，实际 [1]）
+   断言 68 条，失败 4 条
+断言 68 条，失败 4 条   EXIT=1
+```
+4 条失败同一个根因（build 链没 staging VBS），**不是**断言写错。
+
+**红灯 B（把旧 build.cmd 放回去，证明新断言不是形式主义）**：
+`git show HEAD:src/confighost/build.cmd` 覆盖回工作区 + 删掉 `%PUB%` 的 6 个 dll 后：
+- 旧 build.cmd → `EXIT=0`、`dev dll count=0`（**这就是静默假绿本身**）
+- `Run-Tests.ps1 -Filter E2E` → **7 条失败**（6 个 dll + 「恰好 6 个 dll」），`断言 83 条，失败 7 条`，退出码 1
+
+**红灯 C（完成标准 #10 的变异，暴露计划里「只比哈希」能假绿）**：
+把 `_Common.ps1` 的 `if (Test-Path -LiteralPath $Layout.ConfigPs1) {` 改成 `if ($false) {`
+（Install/Initialization 无条件重建配置）→ 用**只比哈希**的旧断言时 **`断言 71 条，失败 0 条`、退出码 0（假绿）**；
+改成 `Get-DshFileStamp` 后同一条变异：
+```
+  FAIL  Install 不得修改已有的 DshLauncherDaemon_Config.ps1（…）（期望 [4CA8595…|2166|639322385711083071]，实际 [4CA8595…|2166|639322385732339906]）
+  FAIL  Initialization 不得修改已有的 DshLauncherDaemon_Config.ps1（…）（期望 […711083071]，实际 […752087902]）
+   断言 71 条，失败 2 条   EXIT=1
+```
+（哈希完全相同、只有 mtime 变了 —— 正是「原样重写」这种违约形态。）
+变异后 `git diff --exit-code -- scripts/_Common.ps1` → 退出码 0（已恢复）。
+
+**红灯 D（发行树 .lnk 污染，变异 = 旧组装器）**：
+`git show HEAD:build/Build-Release.ps1` 覆盖回去 + dev 树里存在 E2E 建出的两个 `.lnk`：
+```
+  FAIL  发行树不得含安装期生成的 launcher\LaunchDshLauncher.lnk（§0.9）
+  FAIL  发行树不得含安装期生成的 launcher\LaunchDshLauncherDaemon.lnk（§0.9）
+  FAIL  发行树的 launcher\ 必须恰好是 exe + vbs（§0.9）（期望 [DshLauncher.exe,LaunchDshLauncherDaemon.vbs]，实际 [DshLauncher.exe,LaunchDshLauncher.lnk,LaunchDshLauncherDaemon.lnk,LaunchDshLauncherDaemon.vbs]）
+   断言 71 条，失败 3 条   EXIT=1
+```
+修复后：`build exit=0`，`WARN launcher\LaunchDshLauncher.lnk: 安装时生成，源码树里没有，本次组装跳过`，
+发行树 `launcher\` = `DshLauncher.exe` + `LaunchDshLauncherDaemon.vbs`，**`launcher: 复制 2 个文件`**。
+
+**绿灯（E2E 单独）**：`Run-Tests.ps1 -Filter E2E`
+```
+── E2E.Tests.ps1
+   断言 83 条，失败 0 条
+断言 83 条，失败 0 条   EXIT=0
+```
+
+**绿灯（全量，连跑两次结果相同）**：
+```
+BuildRelease 71 / DaemonPaths 54 / E2E 83 / Framework 40 / Layout 30 / PathParity 345 / Scripts 76 / Toolchain 5
+断言 704 条，失败 0 条   EXIT=0
+```
+= 基线 618 + E2E 83 + BuildRelease 新增 3，其余 6 个文件一条未减。第二次同命令仍 **704 / 0**。
+
+**从零构建**：`Remove-Item dist\dev-install -Recurse -Force` 后直接跑 `-Filter E2E`
+→ `断言 71 条，失败 0 条`（当时 E2E 还是 71 条），退出码 0 —— 证明 E2E 不依赖上一轮遗留产物
+（计划 Step 2 明确要求的那条）。
+
+**C# 回归**：`dotnet test src\launcher\tests\Tray.Tests.csproj` → `失败: 0，通过: 32，总计: 32`，退出码 0；
+`dotnet test src\confighost\tests\ConfigHost.Tests.csproj` → `失败: 0，通过: 48，总计: 48`，退出码 0。
+
+**node 回归**：`node --test src\tools\test-page-logic.mjs` → `tests 16 / pass 16 / fail 0`，退出码 0。
+
+**真机 APPDATA**：E2E 跑前/跑后 `Test-Path $env:APPDATA\DshLauncher` 均 **False**（本机从未装过）。
+哨兵文件已按计划在 finally 里删除；目录只在「本次测试自己创建且已空」时才删（用户原有的空目录不动）。
+
+**编码 / 行尾**：`build\Build-Release.ps1` / `scripts\tests\BuildRelease.Tests.ps1` /
+`scripts\tests\E2E.Tests.ps1` 均 **UTF-8 BOM + CRLF、bareLF=0**；
+`src\confighost\build.cmd` / `src\launcher\build.cmd` 均 **纯 ASCII（highBytes=0）+ CRLF**。
+过程中再次踩到 §0.20：`edit` 改完 `Build-Release.ps1` 后 BOM 被剥掉 → PS 5.1 报
+`Missing closing '}'` + 中文乱码（实测 `build exit=1`）；重写 BOM 后 `Parser::ParseFile` → `PARSE OK`。
+
+**`git status --short`（两个提交之后）** → 工作区干净（仅剩本 docs 记录待提交）。
+`git log --oneline -3` → `853ff7b fix(build): stage autostart VBS and runtime dlls, keep install-time .lnk out of release`
+/ `d42259f test: end-to-end coverage for dev tree, relocation and APPDATA isolation`
+/ `24fce5a docs: pin T10 signatures, BOM-on-edit trap and B3 handoff notes`
+
+#### 完成标准（10 项）逐条结论
+
+| # | 标准 | 结论 | 证据 |
+|---|---|---|---|
+| 1 | `src/{launcher,confighost,daemon,tools}` 就位，根目录无散落 `.cmd` / `DshLauncherDaemon.ps1` | ✅ 成立 | 5 个目录全部存在；根目录 `DshLauncherDaemon.ps1` 不存在；根目录 `.cmd` 仅剩 `同步到发布版.cmd`（T2 记录明确「未动」，它指向 `scripts\Sync-Release.ps1`，路径仍正确）。**注**：T2 记录把它算作「有意保留」，不算散落。 |
+| 2 | 三条构建链产出可运行文件，落在 `dist\dev-install\` 正确位置 | ✅ 成立（**修好后**） | E2E 逐个检查退出码 0 + 产物存在；`confighost` 还额外校验 6 个 dll + `--print-env` 退出码 0。**原状态不成立**：`launcher` 链不 staging VBS、`confighost` 链会静默丢 6 个 dll（红灯 B）。 |
+| 3 | dev 树与发行布局同构；发行树不含 `data\`/`scripts\`/`autostart\` | ✅ 成立（**修好后**） | dev 树 = `{launcher,confighost,daemon,data,log}` + 2 个根 `.lnk`；发行树实测 `data/scripts/autostart` 三者全 False，`launcher\` 恰好 exe + vbs。**原状态不成立**：dev 树 `launcher\` 缺 VBS；发行树会混入安装期 `.lnk`（红灯 D）。 |
+| 4 | 用户数据全在数据目录；发行版 `%APPDATA%\DshLauncher`，dev 树 `dist\dev-install\data\` | ✅ 成立 | dev 树 `data\` 里 `install.json` / `DshLauncherDaemon_Config.ps1` / `DshLauncher.json` / `defaults.json` 全在；发行树 `DshConfigHost.exe --print-env` → `dataDir=C:\Users\…\AppData\Roaming\DshLauncher`、`installRoot=<发行树>`。 |
+| 5 | 整棵 dev 树复制到别处后，daemon / 托盘 / 配置窗口都能正确定位路径 | ✅ 成立 | E2E：`Copy-Item` 到临时目录后，daemon `-PrintPaths` 14 字段全对（`InstallRoot`/`DataDir`/`DaemonDir` 跟着走，且断言「不等于原 dev 根」防恒真）；托盘 JSON `daemonExe` 是相对路径；`DshConfigHost --print-env` 的 `installRoot`/`dataDir` 也指向新位置。 |
+| 6 | dev 跑完真机 `%APPDATA%\DshLauncher` 逐字节不变 | ✅ 成立（**但本机是哨兵口径**） | 指纹在构建 + Install + 重复 Install + Initialization + Fixed 全流程前后相等；本机该目录不存在，靠哨兵 + 两条指纹探针避免空转。**局限**：未在「真实已安装」的机器上验证过。 |
+| 7 | 组件缺失时降级而非报错 | ✅ 成立 | `Scripts.Tests.ps1` 76 条（含「没装 confighost / launcher 时不得判 FAIL、必须出 INFO」）；`ComponentPresenceTests` 3 条（T8，托盘侧 `CanOpenConfigHost`/`HasDaemon` 独立）。本轮未改动相关代码，回归全绿。 |
+| 8 | 托盘启动时自愈 4 个 `.lnk` | ✅ 成立（**部分为间接证据**） | `ShortcutSelfHealTests` 5 条全绿（含 `MissingShortcuts_AreRecreatedWithCorrectTargets` 用 COM 读回 `TargetPath`、`MovedInstall_RepairsStaleTargets`）；E2E 断言 4 个 `.lnk` 都由安装建出。**未做**：本机已有一个真实托盘实例占用单实例互斥体，我启动的托盘按设计「另一实例已在运行 → exit 0」，**没有**在真实桌面会话里观察托盘图标出现后自愈 4 个 `.lnk`（会干扰用户正在运行的托盘）。 |
+| 9 | PS 与 C# 路径解析逐字段一致 | ✅ 成立 | `PathParity.Tests.ps1` **345 条**全绿（14 字段 × 多组用例，F1–F6 + 尾斜杠 + 不存在盘符）。本轮未改路径实现。 |
+| 10 | `Install`/`Initialization` **不修改** `DshLauncherDaemon_Config.ps1`；只有 `Fixed` 会整体覆盖且先备份 | ✅ 成立（**已用变异证明**） | 写点审计：`_Common.ps1:452` 是唯一「不存在时首次生成」；`Install.ps1`/`Initialization.ps1`/`Uninstall.ps1` **0 个**写点；`Fixed.ps1` 4 个（两处 `Backup-File` + 两处 `Write-FixedFile`）。E2E：重复 Install、跑 Initialization 后配置 stamp（哈希+大小+mtime）不变；`Fixed -Fix 1` 把改坏的 3999 覆盖回 3080 且 `_backup\<stamp>-fixed\*.bak` 存在。**计划原写法只比哈希会假绿**（红灯 C）。 |
+
+**结论：10 条全部成立**，但其中 #2 / #3 是**本次修好之后**才成立（原状态有 3 个 silent-green 缺陷），
+#6 / #8 的证据口径有上面注明的局限。
 
 ---
 

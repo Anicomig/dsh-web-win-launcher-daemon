@@ -873,7 +873,129 @@ Get-TestSummary       ()                                           # @{Failures=
 
 ### T7 记录（跨语言路径一致性）
 
-_（待填写）_
+状态：完成
+提交：`d2538ed` test: pin PS and C# path resolution to identical results
+　　　（本记录随下一个 docs 提交入库，与 T1–T6 记录同一约定）
+
+#### 与主表一致的部分
+- `scripts/tests/PathParity.Tests.ps1`：**新建**，对同一组输入断言 PS 与 C# 的 **14 个字段逐一相等**：一致。
+- 两侧都读**真实现**，测试不自己算期望值来自证：
+  - PS 侧：`powershell -File src\daemon\DshLauncherDaemon.ps1 -PrintPaths -ExeDir <p> -OutFile <json>`
+  - C# 侧：`dist\tools\pathprobe\pathprobe.exe <exeDir> [dataDirOverride]`（stdout 一行 JSON）
+- **走 `-OutFile`，不依赖 daemon 的 stdout**（§0 的 noConsole MessageBox 陷阱）：一致。
+- 按需编译：`dist\tools\pathprobe\pathprobe.exe` 缺失时 `dotnet publish`（计划 Step 1）：一致。
+- 失败信息**点名字段并同时给出两侧值**（`Assert-Equal` 的 `期望/实际` 格式）：一致。
+
+#### 用例矩阵（15 个）
+| 用例 | exeDir | override | 环境变量 | 覆盖点 |
+|---|---|---|---|---|
+| F1 | `<t>\f1\launcher` | — | — | 无 `<root>\data` → `%APPDATA%\DshLauncher` |
+| F2 | `<t>\f2\launcher` | — | — | 有 `<root>\data` → `<root>\data` |
+| F3 | `<t>\f2\launcher` | `<t>\f3data` | — | override 赢过已存在的 `<root>\data` |
+| F3+ | 同上 | `<t>\f3data\` | — | **override 逐字使用**，尾反斜杠保留 |
+| F4 | `<t>\f4\daemon` | — | — | daemon 目录推出同一 installRoot |
+| F5 | `<t>\f5\confighost` | — | — | confighost 同上，且无 data → APPDATA |
+| F6 | `<t>\f6\launcher` | — | `<t>\f6env` | 环境变量赢过 `<root>\data` |
+| F6+ | 同上 | `<t>\f3data` | `<t>\f6env` | 优先级 1 赢过优先级 2 |
+| E1 | `<t>\f2\launcher\` | — | — | **尾反斜杠 exeDir** |
+| E2 | `<t>\nested\deeper\launcher` | — | — | **嵌套且不存在的 exeDir**（父目录也不存在） |
+| E3 | `f2\launcher` | — | — | **相对 exeDir**（相对子进程 cwd） |
+| E4 | `<t>\f2\launcher` | `<Z>:\nope` | — | **override 在不存在的盘符**（§0.14 回归用例） |
+| E5 | `<Z>:\nope\launcher` | — | — | exeDir 在不存在的盘符 |
+| E6 | `<t>\sp ace\launcher\` | — | — | **带空格 + 尾反斜杠**（命令行引号最易翻车） |
+| E7 | `<t>\f2\launcher` | `rel\data` | — | **相对 override**，逐字使用不做绝对化 |
+
+`<Z>` 不是硬编码 `Z:`：测试从 `Z` 往前扫，取**本机确实未挂载**的第一个盘符，
+所以换一台机器（Z: 存在）也不会假红。
+
+#### 断言构成（**345 条**，稳定态，实测逐段计数）
+- 每个用例 **19** 条：退出码一致 1 + 两侧 JSON 可解析 2 + 两侧键序/键集合 2 + **14 个字段逐一** 14。
+  15 × 19 = **285**。
+- 规范期望值 **54** 条：带 `ExpectInstallRoot` / `ExpectDataDir` 的用例（共 **27** 个期望键），
+  **PS 与 C# 各自**对照 `docs/path-rules.md` 的规范值 → 27 × 2 = 54。
+  这一组是独立的第二道闸 —— 见下方"防止自证"。
+- 固定守卫 **6** 条：`DshLauncherDaemon.ps1` / `powershell.exe` 存在性 2、
+  pathprobe 产物存在性 1、源码指纹文件存在性与一致性 2、未挂载盘符探测 1。
+- 合计 285 + 54 + 6 = **345**。
+- **首次运行或源码变化时为 347 条**：pathprobe 重编分支多出 `dotnet` 可用性 1 条 +
+  编译退出码 1 条。
+
+#### 与主表不一致的部分（必须逐条列出）
+- **无签名级不一致，无任何 PS/C# 分歧。** 全部 15 个用例 × 14 字段 = **210 次字段比对全部相等**。
+  以下是 4 处对**计划正文**的偏离（不是对主表的偏离），需 lead 与下游知悉：
+
+  1. **计划 Step 1 的测试代码不能照抄：它只覆盖 3 个 exeDir、不覆盖 F1–F6 全集，
+     也不覆盖尾反斜杠 / 不存在的盘符 / 相对路径。** 已按主表 §1.1 + 任务要求扩到 15 个用例。
+  2. **计划 Step 1 用 `& powershell ... | Out-Null` 与 `& $probe $exeDir | ConvertFrom-Json`，
+     在"带空格的路径 + 尾反斜杠"上会被 PowerShell 5.1 的原生参数拼接吃掉收尾引号。**
+     实测：`-A "C:\temp\sp ace\launcher\"` 传给子进程变成 `C:\temp\sp ace\launcher"`（多一个引号、
+     少一个反斜杠），daemon 直接 `Illegal characters in path` 崩掉。
+     实现改为 `ProcessStartInfo` + MSVC 命令行引号规则（`\` 在收尾引号前必须成对）自己拼参数。
+  3. **计划 Step 1 的测试在 PS 侧喷大量错误时会死锁。** 先 `ReadToEnd()` stdout 再读 stderr，
+     子进程写满 64 KB 的 stderr 管道缓冲后就阻塞，而父进程卡在 stdout 上等它退出 ——
+     红灯阶段实测**整个套件挂死**（超过 120s 仍未结束）。改为两路 `ReadToEndAsync()` 并发读，
+     并加 120s 超时强杀（`-noConsole` 的 MessageBox 陷阱也会表现为不退出）。
+  4. **计划 Step 1 只判断 `Test-Path $probe`，会拿旧二进制比对新实现。** 本任务实测踩到：
+     `dotnet publish` 是增量的，源文件改过而产物没重编时测试"绿"得毫无意义；
+     更隐蔽的是 **mtime 不可靠** —— `git checkout` / 还原备份把源文件 mtime 变旧后，
+     MSBuild 认为产物最新，连 `-t:Rebuild` 都不重编（实测）。
+     实现改为**内容指纹**：把 `Program.cs` / `PathResolver.cs` / `pathprobe.csproj` 三个源文件的
+     SHA-256 写进 `dist\tools\pathprobe\.source-stamp.txt`，指纹不符就清掉 `bin/obj/dist` 全量重编
+     （实测约 4s），并在结尾断言指纹与当前源一致。
+
+- **`src/tools/pathprobe/pathprobe.csproj` 未修改**（计划 Files 里列了"Modify"）。
+  它已经固定 `<AssemblyName>pathprobe</AssemblyName>`，发布位置由测试的 `-o dist\tools\pathprobe`
+  决定，无需改动。实测 `dotnet publish` 产物路径符合预期。
+
+#### 主表未覆盖但下游可能需要知道的
+- **"不存在的盘符"用例现在是常驻回归**（E4/E5）。它锁住的正是 lead 在 `9ef88f1` 修的那条
+  分歧（`Join-Path` 返回 `$null` → 5 个 data 派生字段变空）。**任何人把 `__Join` 改回 `Join-Path`
+  都会立刻看到 E4 的 5 条失败 + E5 的 14 条失败**，实测共 19 条。
+- **测试对 pathprobe 的源码新鲜度是"内容级"的，不是时间戳级。** 下游改 `PathResolver.cs` 后
+  直接跑测试即可，测试会自己重编（约 4s），不需要手动 `dotnet publish`。
+- **`dist\tools\pathprobe\.source-stamp.txt` 是测试写的**（`dist/` 已在 `.gitignore` 里，不会入库）。
+  删掉它只会让下一次跑多花 4s 重编，不会假绿。
+- **`Invoke-DshNative` / `ConvertTo-DshNativeArg` / `Get-DshPsProbe` / `Get-DshCsProbe` /
+  `Assert-DshPathParity` 都是本文件内的私有函数**（dot-source 会导入共享作用域，函数名带 `Dsh`
+  前缀避免与其它测试文件撞名）。下游若要复用"跑一个原生程序并拿 stdout/stderr/退出码"，
+  建议直接照抄 `Invoke-DshNative`，不要 dot-source 本测试文件。
+- **单文件耗时约 5–7s**（15 个用例 × 2 个进程；pathprobe 需重编时约 +4s）。
+  全量套件从 197 条涨到 **542 条**，耗时约 17s。
+
+#### 验证证据（实际跑过的命令与输出）
+- **红灯 A（真的会红，且不是异常中止）**：C# 侧把 `DefaultsJson` 的叶子名改成 `defaults.json.RED`
+  → `断言 347 条，失败 15 条`，**退出码 1**。15 个用例各失败 1 条，格式为
+  `FAIL  F1：字段 DefaultsJson 的 PS 与 C# 值必须逐字相同（期望 [...\defaults.json]，实际 [...\defaults.json.RED]）`
+  —— 字段名与两侧值都在。
+- **红灯 B（历史回归，E4 专治）**：把 PS 侧 `__Join` 改回 `Join-Path $base $leaf`
+  → `断言 345 条，失败 19 条`，**退出码 1**。其中 E4 恰好失败 **5 条**：
+  `DaemonConfig` / `TrayJson` / `DefaultsJson` / `InstallJson` / `BackupDir` 的 PS 值变空
+  （`期望 []，实际 [Z:\nope\...]`），与 lead 在 §0.14 描述的故障形态**逐字段吻合**。
+- **红灯 C（证明测试不会"自证"）**：把 F1 的规范期望值改成 `...\DshLauncher\WRONG`
+  → **PS 与 C# 各失败 1 条**（`F1：PS 的 DataDir 必须等于规范值` / `F1：C# 的 DataDir ...`），
+  `断言 345 条，失败 2 条`，退出码 1。
+  这说明"两侧相等"与"两侧各自符合规范"是**两道独立的闸**，不是拿一个值跟自己比。
+- **绿灯**：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1 -Filter PathParity`
+  ```
+  ── PathParity.Tests.ps1
+     断言 345 条，失败 0 条
+  ```
+  **退出码 0**，耗时 6s；连续跑第二次仍 345 条（不重编，5s）。
+- **全量套件**：`Run-Tests.ps1`
+  ```
+  BuildRelease 68 / DaemonPaths 54 / Framework 40 / Layout 30 / PathParity 345 / Toolchain 5
+  断言 542 条，失败 0 条
+  ```
+  **退出码 0**（T6 基线 197 + 本任务 345 = 542，无回归）。
+- **C# 回归**：`dotnet test src\launcher\tests\Tray.Tests.csproj` → `失败: 0，通过: 16，总计: 16`，退出码 0；
+  `dotnet test src\confighost\tests\ConfigHost.Tests.csproj` → `失败: 0，通过: 30，总计: 30`，退出码 0。
+- **node 回归**：`node --test src\tools\test-page-logic.mjs` → `tests 16 / pass 16 / fail 0`，退出码 0。
+- **BOM / 行尾**：`BOM=239 187 191`、`CRLF=472`、`bareLF=0`（§0.1）；dot-source 单独加载退出码 0（§0.8）。
+- **恢复干净**：所有红灯实验后 `git diff --exit-code -- src\daemon\DshLauncherDaemon.ps1 src\shared\PathResolver.cs`
+  **退出码 0**（两个实现与 HEAD 逐字节相同，未被测试改动）。
+- `git log --oneline -3` → `d2538ed test: pin PS and C# path resolution to identical results`
+  / `9ef88f1 fix(daemon): use Path.Combine so PS and C# path resolution match on absent drives`
+  / `5d347ff docs: record T6 shared C# path resolver`
 
 ---
 

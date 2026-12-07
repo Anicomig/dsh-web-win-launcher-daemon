@@ -70,6 +70,15 @@
     **脚本层（T10 的 `Get-DataDir` / `Get-Layout`）同理用 `[System.IO.Path]::Combine`**，
     否则同一份规则会有两套行为。
     > 注：`Join-Path` 用于"已在磁盘上存在的目录"是安全的；只有**构造假设路径**时必须用 `Path.Combine`。
+15. **`WScript.Shell` COM 只保证在交互式桌面会话可用**（T8 实测：本机 5 个快捷方式测试全绿）。
+    在服务会话 / 无桌面的 CI 里 `GetTypeFromProgID` 返回 null，`ShortcutSelfHeal.EnsureAll`
+    按设计**吞掉异常返回空表** —— 此时那组测试会失败。
+    **CI 里应加 `[Trait("Category","RequiresDesktop")]` 并排除，不要删除测试。**
+16. **托盘语义变更（T8 起）**：`TrayConfig.DaemonDirectory` 现在返回 `Paths.DaemonDir`，
+    **不再**由 JSON 里的 `daemonExe` 反推。`DaemonExePath` 仍是**绝对路径**（供启动进程用）。
+    下游不要拿 `DaemonDirectory` 当"安装根"或当"daemonExe 的目录"用。
+17. **`TrayConfig.BuildJson` 已改为 `internal static BuildJson(ResolvedPaths paths, ...)`**
+    （首参 `ResolvedPaths`，为让 `daemonExe` 能相对化）。它是托盘 JSON 的唯一写入口。
 
 ---
 
@@ -80,7 +89,7 @@
 | 套件 | 命令 | 断言数 |
 |---|---|---|
 | PowerShell | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1` | **542**（BuildRelease 68 / DaemonPaths 54 / Framework 40 / Layout 30 / PathParity 345 / Toolchain 5） |
-| 托盘 C# | `dotnet test src\launcher\tests\Tray.Tests.csproj` | **16** |
+| 托盘 C# | `dotnet test src\launcher\tests\Tray.Tests.csproj` | **32**（16 路径 + 8 TrayConfig + 5 ShortcutSelfHeal + 3 ComponentPresence） |
 | ConfigHost C# | `dotnet test src\confighost\tests\ConfigHost.Tests.csproj` | **30**（19 原有 + 11 路径） |
 | 页面逻辑 | `node --test src\tools\test-page-logic.mjs` | **16** |
 

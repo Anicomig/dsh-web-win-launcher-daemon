@@ -72,4 +72,5 @@ tools/innosetup/
 # 新布局的运行产物
 src/daemon/DshLauncherDaemon.exe
 DshLauncherDaemon.lnk
-
+# Local archive of built release packages (moved here by hand; never committed)
+releases/

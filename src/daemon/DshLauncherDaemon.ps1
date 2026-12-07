@@ -4,6 +4,38 @@
 # 守护目标：node.exe "<dsh>\lib\bin.js" web --host <host> --port <port> --no-open
 # 健康判据：TCP 端口监听（主） + node 进程指纹（辅）
 
+# ========== Script parameters ==========
+#
+# MUST be the first statement in this file (comments may precede it, code may not):
+# PowerShell only accepts a param() block before any other executable statement, and
+# PS2EXE-generated hosts bind these the same way an ordinary .ps1 does.
+#
+# -PrintPaths is a diagnostic short-circuit: resolve the paths, emit one line of JSON,
+# exit 0. It deliberately runs BEFORE the config is read, before the log directory is
+# created and before the daemon loop, so it is safe to call on a machine that has no
+# config at all.
+#
+# -OutFile exists for the -noConsole build: that host has no stdout and turns every
+# output object into a MessageBox, which hangs a windowless process forever. Always
+# pass -OutFile when probing a compiled exe.
+[CmdletBinding()]
+param(
+    # Only resolve the paths and print them, then exit. Does not read the config,
+    # does not create the log directory, does not enter the daemon loop.
+    [switch] $PrintPaths,
+
+    # Override the directory the exe lives in. Diagnostics and tests only.
+    [string] $ExeDir,
+
+    # Override the data directory (priority 1 of the data-dir rule). When empty,
+    # $env:DSH_LAUNCHER_DATA (priority 2) applies.
+    [string] $DataDir,
+
+    # Where -PrintPaths writes its single JSON line. When empty it goes to stdout,
+    # which is ONLY safe for an un-compiled .ps1 run.
+    [string] $OutFile
+)
+
 # Release version. Kept in step with DshLauncher\build.cmd's VERSION and the git
 # tag, so a log line is enough to tell which build produced it. PS2EXE also takes
 # this as -version at compile time; see README_DSH.md.
@@ -15,7 +47,11 @@ $script:DAEMON_VERSION = '0.3.0'
 # $PSScriptRoot and $MyInvocation.MyCommand.Path are EMPTY; the module instead
 # provides the predefined $ScriptRoot variable. The exe path is kept as a last
 # resort so the script also works under unusual hosts.
-$script:APP_DIR = if ($PSScriptRoot) {
+# -ExeDir wins over every auto-detected value: it is how the path probe asks
+# "what would you compute if you were installed here?".
+$script:APP_DIR = if ($ExeDir) {
+    $ExeDir
+} elseif ($PSScriptRoot) {
     $PSScriptRoot
 } elseif ($ScriptRoot) {
     $ScriptRoot
@@ -25,6 +61,93 @@ $script:APP_DIR = if ($PSScriptRoot) {
     } catch {
         $PSScriptRoot
     }
+}
+
+# ========== Path resolution ==========
+#
+# Single source of truth for every path this process derives from its own location.
+# The rules are written down in docs/path-rules.md (F1-F6 + the 14 field names); the
+# C# side (LauncherPaths.PathResolver) implements exactly the same rules and
+# scripts/tests/PathParity.Tests.ps1 locks the two together, so the field names below
+# must stay byte-identical to §1.2 of docs/superpowers/plans/interfaces.md.
+#
+# Install root = the PARENT of the component exe directory. All three components sit
+# one level below the root (launcher\, confighost\, daemon\), so one rule covers all.
+function Resolve-DaemonPaths {
+    param(
+        [Parameter(Mandatory = $true)][string] $ExeDir,
+        [string] $DataDirOverride
+    )
+
+    $exeFull = $ExeDir
+    try {
+        $exeFull = (Resolve-Path -LiteralPath $ExeDir -ErrorAction Stop).Path
+    } catch {
+        # Keep the probe usable for a directory that does not exist yet (fresh install
+        # probing, tests of hypothetical layouts) instead of throwing.
+        $exeFull = [System.IO.Path]::GetFullPath($ExeDir)
+    }
+    $exeFull = $exeFull.TrimEnd('\')
+    $root = (Split-Path -Parent $exeFull)
+    if ($root) { $root = $root.TrimEnd('\') }
+    if (-not $root) {
+        # Degenerate input (e.g. a drive root): there is no parent to install under.
+        # Fail loudly instead of building paths out of an empty string.
+        throw "Cannot derive an install root from exeDir '$ExeDir' (no parent directory)."
+    }
+
+    # Data directory priority, verbatim from docs/path-rules.md:
+    #   1. explicit override   2. DSH_LAUNCHER_DATA   3. <root>\data exists   4. APPDATA
+    # Rule 3 tests for the DIRECTORY, not install.json, so a dev tree can create the
+    # marker first and the config second (no chicken-and-egg).
+    $override = $DataDirOverride
+    if (-not $override) { $override = $env:DSH_LAUNCHER_DATA }
+    if ($override) {
+        $data = $override
+    } elseif (Test-Path -LiteralPath (Join-Path $root 'data') -PathType Container) {
+        $data = Join-Path $root 'data'
+    } else {
+        $data = Join-Path $env:APPDATA 'DshLauncher'
+    }
+
+    $launcherDir   = Join-Path $root 'launcher'
+    $daemonDir     = Join-Path $root 'daemon'
+    $configHostDir = Join-Path $root 'confighost'
+
+    # The 14 fields, in the order fixed by interfaces.md §1.2.
+    return [PSCustomObject]@{
+        InstallRoot   = $root
+        DataDir       = $data
+        LogDir        = (Join-Path $root 'log')
+        LauncherDir   = $launcherDir
+        DaemonDir     = $daemonDir
+        ConfigHostDir = $configHostDir
+        DaemonExe     = (Join-Path $daemonDir 'DshLauncherDaemon.exe')
+        TrayExe       = (Join-Path $launcherDir 'DshLauncher.exe')
+        ConfigHostExe = (Join-Path $configHostDir 'DshConfigHost.exe')
+        DaemonConfig  = (Join-Path $data 'DshLauncherDaemon_Config.ps1')
+        TrayJson      = (Join-Path $data 'DshLauncher.json')
+        DefaultsJson  = (Join-Path $data 'defaults.json')
+        InstallJson   = (Join-Path $data 'install.json')
+        BackupDir     = (Join-Path $data '_backup')
+    }
+}
+
+# -PrintPaths short-circuit. It MUST stay above the config load and the log directory
+# creation: the whole point is to answer "which paths would you use?" on a machine
+# where the config may be missing or broken.
+if ($PrintPaths) {
+    $paths = Resolve-DaemonPaths -ExeDir $script:APP_DIR -DataDirOverride $DataDir
+    $json = $paths | ConvertTo-Json -Compress
+    if ($OutFile) {
+        # UTF-8 without BOM, CRLF-free: a machine-readable one-liner.
+        [System.IO.File]::WriteAllText($OutFile, $json, (New-Object System.Text.UTF8Encoding($false)))
+    } else {
+        # stdout is only safe for an un-compiled .ps1; the -noConsole exe turns this
+        # write into a MessageBox and never returns. Pass -OutFile for the exe.
+        $json
+    }
+    exit 0
 }
 
 # Config file loading.
@@ -43,7 +166,13 @@ $script:APP_DIR = if ($PSScriptRoot) {
 #    which made every CONFIG_* value look missing and sent the daemon into an
 #    unbounded launch loop. The load is therefore inlined at script top level and
 #    deliberately NOT wrapped in a function.
-$script:CONFIG_FILE = Join-Path $script:APP_DIR "DshLauncherDaemon_Config.ps1"
+# Every path below comes from Resolve-DaemonPaths: the data directory is no longer
+# next to the exe (it is %APPDATA%\DshLauncher for a real install, <root>\data for a
+# dev tree), so the config file and the log directory must not be derived from
+# $script:APP_DIR any more.
+$script:PATHS = Resolve-DaemonPaths -ExeDir $script:APP_DIR -DataDirOverride $DataDir
+
+$script:CONFIG_FILE = $script:PATHS.DaemonConfig
 $script:CONFIG_ERROR = $null
 $script:CONFIG_RAW = $null
 
@@ -98,8 +227,8 @@ function Test-ConfigComplete {
     return $bad
 }
 
-# Log Directory: log subfolder under script/exe location
-$script:LOG_DIR = Join-Path $script:APP_DIR "log"
+# Log Directory: <installRoot>\log (resolved above; NOT under the data directory)
+$script:LOG_DIR = $script:PATHS.LogDir
 if (-not (Test-Path $script:LOG_DIR)) {
     New-Item -Path $script:LOG_DIR -ItemType Directory -Force | Out-Null
 }

@@ -25,6 +25,8 @@ $script:ShortcutName  = 'LaunchDshLauncherDaemon.lnk'   # 守护进程自启（�
 $script:TrayShortcutName = 'LaunchDshLauncher.lnk'      # 托盘自启（直接指 exe）
 # 安装根目录里的「手动启动托盘」快捷方式，始终存在
 $script:LauncherShortcutName = 'DshLauncher.lnk'
+# 安装根目录里的「手动启动守护进程」快捷方式，始终存在
+$script:DaemonShortcutName = 'DshLauncherDaemon.lnk'
 $script:ConfigHostExeName = 'DshConfigHost.exe'
 $script:VbsName       = 'LaunchDshLauncherDaemon.vbs'
 $script:DefaultPort   = 3080
@@ -74,17 +76,16 @@ function Get-InstallRoot {
     return (Split-Path -Parent $scriptsFull).TrimEnd('\')
 }
 
-# 托盘 EXE 的位置在两版里不同：
-#   安装版 / 发布副本： <Root>\DshLauncher\DshLauncher.exe
-#   项目源码树：        <Root>\DshLauncher\dist\DshLauncher.exe   （EXE 是 build.cmd 的产物）
-# 优先取前者；不存在则回退后者。这样同一份脚本在项目和安装版都能跑，
-# 而安装版的行为完全不变。
+# 托盘 EXE 恒在 <root>\launcher\DshLauncher.exe。
+#
+# 旧版本这里还有一条「dist\ 回退」分支（源码树 <Root>\DshLauncher\dist\），
+# 新布局下源码树不再假装自己是安装目录：三条 build.cmd 一律把产物放进
+# dist\dev-install\<组件>\，而 dist\dev-install\ 本身就是与发行树同构的安装根。
+# 双形态分支正是本次重构要消灭的东西（spec §5.5），所以回退已删除。
 function Resolve-TrayExe {
     param([Parameter(Mandatory=$true)][string] $TrayDir)
 
-    $flat = Join-Path $TrayDir 'DshLauncher.exe'
-    if (Test-Path -LiteralPath $flat -PathType Leaf) { return $flat }
-    return (Join-Path (Join-Path $TrayDir 'dist') 'DshLauncher.exe')
+    return [System.IO.Path]::Combine($TrayDir, 'DshLauncher.exe')
 }
 
 
@@ -105,31 +106,82 @@ function Resolve-TrayExe {
 # DshConfigHost 是原生进程，读 JSON 比解析 JS 干净得多。
 # 刻意用 ConvertTo-Json 生成，反斜杠转义交给它，不手工拼字符串。
 
-# 返回安装内的标准路径集合。
-function Get-Layout {
-    param([Parameter(Mandatory=$true)][string] $Root)
+# 数据目录的定位规则（与 docs/path-rules.md 一字不差，C# 侧 PathResolver 同规则）：
+#   1. 显式 override 非空        -> 用它
+#   2. $env:DSH_LAUNCHER_DATA    -> 用它
+#   3. <InstallRoot>\data\ **目录存在** -> 用它   （dev 树的标记）
+#   4. 否则                      -> %APPDATA%\DshLauncher\
+#
+# 规则 3 用「目录存在」而不是「install.json 存在」，是为了消除「先有鸡还是先有蛋」：
+# dev 初始化的第一步就是建这个目录。
+#
+# override / 环境变量的值按原样使用（不 TrimEnd、不做绝对化）—— C# 侧
+# PathResolver.Resolve(exeDir, dataDirOverride) 明确这么做，PathParity 测试锁住了
+# 两边逐字段相等。这里唯一被规范化的是 $InstallRoot 自身（去掉尾部分隔符）。
+#
+# 拼路径一律用 [System.IO.Path]::Combine 而不是 Join-Path：Join-Path 在盘符不存在时
+# 返回空（非终止错误），而 C# 的 Path.Combine 正常拼接，同一份规则会有两套行为
+# （interfaces.md §0.14）。
+function Get-DataDir {
+    param(
+        [Parameter(Mandatory=$true)][string] $InstallRoot,
+        [string] $Override
+    )
 
-    $trayDir = Join-Path $Root 'DshLauncher'
-    $autoDir = Join-Path $Root 'autostart'
+    if ($Override) { return $Override }
+    if ($env:DSH_LAUNCHER_DATA) { return $env:DSH_LAUNCHER_DATA }
+
+    $root = $InstallRoot.TrimEnd('\')
+    $local = [System.IO.Path]::Combine($root, 'data')
+    if (Test-Path -LiteralPath $local -PathType Container) { return $local }
+
+    return [System.IO.Path]::Combine($env:APPDATA, 'DshLauncher')
+}
+
+# 返回安装内的标准路径集合。字段集合 = interfaces.md §1.5 的 22 个，逐字一致。
+#
+# 与 §1.2 的 14 个 C# 路径字段的关系：这里多出的 8 个（TrayDir / AutostartDir /
+# Shortcut / TrayShortcut / Vbs / LauncherShortcut / DaemonShortcut / Root）都是
+# **脚本层专有的**——.lnk 与 VBS 只由 PowerShell 安装脚本创建，二进制里不需要它们。
+# 反过来 §1.2 的 LauncherDir / DaemonDir 在这里叫 TrayDir / （无），
+# 因为脚本层的历史命名已经渗进 4 个脚本，保留旧名能减少改动面（主表 §1.5 明确如此）。
+function Get-Layout {
+    param(
+        [Parameter(Mandatory=$true)][string] $Root,
+        [string] $DataDir
+    )
+
+    $root = $Root.TrimEnd('\')
+    if (-not $DataDir) { $DataDir = Get-DataDir -InstallRoot $root }
+    $data = $DataDir.TrimEnd('\')
+
+    $trayDir = [System.IO.Path]::Combine($root, 'launcher')
+    $daemonDir = [System.IO.Path]::Combine($root, 'daemon')
+    $hostDir = [System.IO.Path]::Combine($root, 'confighost')
 
     return [PSCustomObject]@{
-        Root         = $Root
-        DaemonExe    = Join-Path $Root $script:DaemonExeName
-        ConfigPs1    = Join-Path $Root $script:ConfigPs1Name
-        LogDir       = Join-Path $Root 'log'
-        TrayDir      = $trayDir
-        TrayExe      = Resolve-TrayExe -TrayDir $trayDir
-        Json         = Join-Path $trayDir $script:JsonName
-        AutostartDir = $autoDir
-        Vbs          = Join-Path $autoDir $script:VbsName
-        Shortcut     = Join-Path $autoDir $script:ShortcutName
-        TrayShortcut = Join-Path $autoDir $script:TrayShortcutName
-        ConfigHostDir  = Join-Path $Root 'ConfigHost'
-        ConfigHostExe  = Join-Path (Join-Path $Root 'ConfigHost') $script:ConfigHostExeName
-        WwwRoot        = Join-Path (Join-Path $Root 'ConfigHost') 'wwwroot'
-        Template       = Join-Path (Join-Path $Root 'ConfigHost') 'default-config.ps1'
-        DefaultsJson   = Join-Path (Join-Path $Root 'ConfigHost') 'defaults.json'
-        BackupDir    = Join-Path $Root '_backup'
+        Root             = $root
+        DataDir          = $data
+        DaemonExe        = [System.IO.Path]::Combine($daemonDir, $script:DaemonExeName)
+        ConfigPs1        = [System.IO.Path]::Combine($data, $script:ConfigPs1Name)
+        LogDir           = [System.IO.Path]::Combine($root, 'log')
+        TrayDir          = $trayDir
+        TrayExe          = (Resolve-TrayExe -TrayDir $trayDir)
+        Json             = [System.IO.Path]::Combine($data, $script:JsonName)
+        LauncherShortcut = [System.IO.Path]::Combine($root, $script:LauncherShortcutName)
+        DaemonShortcut   = [System.IO.Path]::Combine($root, $script:DaemonShortcutName)
+        AutostartDir     = $trayDir
+        Vbs              = [System.IO.Path]::Combine($trayDir, $script:VbsName)
+        Shortcut         = [System.IO.Path]::Combine($trayDir, $script:ShortcutName)
+        TrayShortcut     = [System.IO.Path]::Combine($trayDir, $script:TrayShortcutName)
+        ConfigHostDir    = $hostDir
+        ConfigHostExe    = [System.IO.Path]::Combine($hostDir, $script:ConfigHostExeName)
+        WwwRoot          = [System.IO.Path]::Combine($hostDir, 'wwwroot')
+        Template         = [System.IO.Path]::Combine($hostDir, 'default-config.ps1')
+        DefaultsJson     = [System.IO.Path]::Combine($data, 'defaults.json')
+        BackupDir        = [System.IO.Path]::Combine($data, '_backup')
+        InstallJson      = [System.IO.Path]::Combine($data, 'install.json')
+        PluginsDir       = [System.IO.Path]::Combine($root, 'plugins')
     }
 }
 
@@ -197,14 +249,44 @@ function Write-Utf8Bom {
 # 注意：这份 JSON 里除了 daemonExe/webPort，还有「打开方式」的 openMode 与
 # edgeAppId（由 DshConfigHost 写入）。这两个键不属于本函数的职责，但**必须原样
 # 保留** —— 否则 Install / Initialization 跑一次就会把用户的打开方式重置掉。
+#
+# R2（安装位置靠相对推导）：daemonExe 写成**相对安装根**的相对路径，
+# 整个安装文件夹搬走/改名后这份 JSON 仍然有效。规则与 C# 侧
+# TrayConfig.ToRelativeDaemonExe / AppEnv.ToRelativeDaemonExe 逐条一致：
+#   - 绝对路径且在安装根之下 -> 截掉安装根前缀（含分隔符），保留相对部分
+#   - 绝对路径且在安装根之外 -> 保留绝对路径（用户手工改过就尊重它）
+#   - 已经是相对路径         -> 原样保留
+#   - 空 / $null             -> 空串
+# 分隔符保持反斜杠（与 0.3.0 写下的 JSON 同风格），由 JSON 转义负责表达。
 function Write-JsonConfig {
     param(
         [string] $JsonPath,
         [string] $DaemonExePath,
-        [int]    $Port
+        [int]    $Port,
+        [string] $InstallRoot
     )
 
-    $escaped = $DaemonExePath.Replace('\', '\\')
+    $de = $DaemonExePath
+    if ($null -eq $de) { $de = '' }
+    if ($de -and -not [System.IO.Path]::IsPathRooted($de)) {
+        # 已经是相对路径：原样写
+        $rel = $de
+    } elseif ($de -and $InstallRoot) {
+        $rootFull = $InstallRoot.TrimEnd('\')
+        $deFull = $de.TrimEnd('\')
+        # 前缀比较要带分隔符边界，否则 <root>=D:\App 会把 D:\App2\x 也当成「根下」
+        if ($deFull -ieq $rootFull) {
+            $rel = ''
+        } elseif ($deFull.StartsWith($rootFull + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+            $rel = $deFull.Substring($rootFull.Length + 1)
+        } else {
+            $rel = $deFull
+        }
+    } else {
+        $rel = $de
+    }
+    $escaped = $rel.Replace('\', '\\')
+
     $extra = ''
 
     # 读旧文件，尽量保住 openMode / edgeAppId
@@ -334,17 +416,18 @@ function Invoke-Initialization {
         Add-Problem ("缺少 {0}" -f $Layout.DaemonExe)
     }
 
-    # 2) JSON：把 daemonExe 指向新位置
+    # 2) JSON：把 daemonExe 指向新位置（写成相对安装根的相对路径，R2）
     $port = Resolve-Port -JsonPath $Layout.Json -ConfigPs1Path $Layout.ConfigPs1
-    Write-JsonConfig -JsonPath $Layout.Json -DaemonExePath $Layout.DaemonExe -Port $port
+    Write-JsonConfig -JsonPath $Layout.Json -DaemonExePath $Layout.DaemonExe -Port $port -InstallRoot $Layout.Root
     Write-Host ("   [2/5] DshLauncher.json ............... daemonExe 指向新位置, webPort={0}" -f $port) -ForegroundColor Green
 
-    # 3) 三个快捷方式：TargetPath / WorkingDirectory / IconLocation 全是绝对路径
-    #    以前只重建守护进程那一个，托盘那个没人管 —— 换目录后就指向旧位置了。
+    # 3) 四个快捷方式：TargetPath / WorkingDirectory / IconLocation 全是绝对路径
+    #    根目录 2 个（用户手动双击的入口）+ launcher\ 下 2 个（开机自启的源文件）
     Write-Host '   [3/5] 快捷方式 .......................' -ForegroundColor Green
-    # 根目录的用户入口（双击启动托盘），始终存在
+    # 根目录的用户入口（双击启动托盘 / 双击启动守护进程），始终存在
     Write-LauncherShortcut -Layout $Layout
-    # autostart\ 下的两个自启源文件
+    Write-DaemonShortcut   -Layout $Layout
+    # launcher\ 下的两个自启源文件
     Write-AllAutostartShortcuts -Layout $Layout
 
     # 4) 启动文件夹：已有同名 .lnk 才覆盖，没有就不新增
@@ -423,14 +506,23 @@ function Show-Summary {
 #   - defaults.json        = 读模板 + 替换 + 解析出 15 个值
 # 以前这两处各自维护一份字段清单，加字段必然漂移，现在不会了。
 
-$script:TemplateRelPath  = 'ConfigHost\default-config.ps1'
-$script:DefaultsJsonRel  = 'ConfigHost\defaults.json'
+# 默认模板与 defaults.json 的位置。
+#
+# ⚠️ 这两处曾经是**硬编码相对路径**（'ConfigHost\default-config.ps1' 等），
+# 不经 Get-Layout 自己拼 —— 新布局下 ConfigHost\ 不存在，于是
+# Write-DefaultsJsonFromTemplate 会走「没有 ConfigHost 目录，跳过」分支**静默返回
+# $false**：defaults.json 永远不生成、配置窗口的「恢复默认」失效，而 Install 的体检
+# 只记 WARN 不报错。B3 的 Migrate.ps1 调 Merge-ConfigFromOld -TemplatePath 时更会拿到
+# 不存在的路径 → 迁移直接失败。所以这两个常量只是**相对名**，真正拼路径必须过 $Layout。
+$script:TemplateRelPath  = 'confighost\default-config.ps1'   # 相对安装根
+$script:DefaultsJsonRel  = 'defaults.json'                    # 相对数据目录（不再相对安装根）
 $script:TokenPattern     = '__DETECT_([A-Z_]+)_'
 $script:MachineKeys      = @('NODE_EXE','DSH_CLI','DSH_HOME','WORKSPACE_DIR')
 
+# 模板路径。**只接受 -Layout**：传 -Root 会在新布局下拼错（见上面的警告）。
 function Get-TemplatePath {
-    param([Parameter(Mandatory=$true)][string] $Root)
-    return (Join-Path $Root $script:TemplateRelPath)
+    param([Parameter(Mandatory=$true)] $Layout)
+    return $Layout.Template
 }
 
 # 读模板并去掉「只属于模板」的说明块；返回 $null 表示模板不存在
@@ -518,18 +610,119 @@ function Get-ConfigValuesFromText {
     return $out
 }
 
-function Write-DefaultsJsonFromTemplate {
-    param([Parameter(Mandatory=$true)][string] $Root)
+# 按键合并旧配置与默认模板（Review Focus #4：升级不能丢用户自定义配置）。
+#
+# 规则：
+#   · 旧文件里有的键 -> **保留旧值**（端口、DSH_HOME、打开方式等用户改过的）
+#   · 旧文件没有、模板里是 __DETECT_*__ 的键 -> 用本机探测结果
+#   · 都拿不到的键 -> 保留占位符，并把键名放进 $Undetected 报给调用方
+#   · 模板里的非占位符键（端口默认值、间隔等）-> 旧文件有就用旧的，否则用模板的
+#
+# **绝不整体覆盖**：现有 New-ConfigFromTemplate 是整体替换，会把用户改过的端口
+# 和路径冲掉，所以 B3 的 Migrate.ps1 必须用这个函数。
+#
+# 返回 @{ Text = <string>; Merged = <hashtable>; Undetected = <string[]> }；
+# 模板读不到时返回 $null（调用方据此 exit 1）。
+function Merge-ConfigFromOld {
+    param(
+        [Parameter(Mandatory=$true)][string] $OldConfigPath,
+        [Parameter(Mandatory=$true)][string] $TemplatePath
+    )
 
-    $tpl = Get-TemplatePath -Root $Root
-    $dir = Split-Path -Parent (Join-Path $Root $script:DefaultsJsonRel)
+    $tpl = Get-TemplateRuntimeText -TemplatePath $TemplatePath
+    if ($null -eq $tpl) { return $null }
+
+    $oldText = $null
+    if (Test-Path -LiteralPath $OldConfigPath -PathType Leaf) {
+        $oldText = [System.IO.File]::ReadAllText($OldConfigPath, [System.Text.Encoding]::UTF8)
+    }
+
+    $oldVals = @{}
+    if ($oldText) {
+        # Get-ConfigValuesFromText 返回 [ordered]@{}（OrderedDictionary），它**没有**
+        # ContainsKey（只有 .Contains）；转成普通 hashtable 让后面的分支统一用 ContainsKey。
+        $parsed = Get-ConfigValuesFromText -Text $oldText
+        foreach ($k in $parsed.Keys) { $oldVals[$k] = $parsed[$k] }
+    }
+
+    $det = Get-DetectedMachineValues
+    $merged = @{}
+    $undetected = @()
+
+    # 1) 模板里的 __DETECT_*__ 占位符：旧值 > 本机探测 > 保留占位符
+    foreach ($m in [regex]::Matches($tpl, '__DETECT_([A-Z0-9_]+)__')) {
+        $key = $m.Groups[1].Value
+        if ($oldVals.ContainsKey($key)) {
+            $merged[$key] = $oldVals[$key]
+        } elseif ($det.ContainsKey($key)) {
+            $merged[$key] = $det[$key]
+        } else {
+            if ($undetected -notcontains $key) { $undetected += $key }
+        }
+    }
+
+    # 2) 非占位符的键：旧文件有就保留旧的，没有就用模板的
+    $tplVals = Get-ConfigValuesFromText -Text $tpl -SkipPlaceholders
+    foreach ($k in $tplVals.Keys) {
+        if (-not $merged.ContainsKey($k)) {
+            if ($oldVals.ContainsKey($k)) { $merged[$k] = $oldVals[$k] }
+            else { $merged[$k] = $tplVals[$k] }
+        }
+    }
+
+    # 3) 把合并结果写回模板文本（保持模板的注释、顺序与未涉及的键）
+    #
+    # 用 MatchEvaluator 而不是 [regex]::Replace($text, $rx, $replacementString)：
+    # 替换字符串会被 .NET 的替换解析器解释，值里的 '$'（例如路径含 $ 或
+    # $true/$false 字面量）会被当成 $1 / $name 之类的组引用而吃掉。
+    # 委托返回的是**字面量**，不经解析器，所以安全。
+    $text = $tpl
+    foreach ($k in $merged.Keys) {
+        $v = $merged[$k]
+        if ($v -is [bool]) {
+            $rendered = if ($v) { '$true' } else { '$false' }
+        } elseif ($v -is [int]) {
+            $rendered = [string] $v
+        } else {
+            # 目标文件是 **PowerShell 配置**（不是 JSON）：反斜杠原样写，
+            # 只需要转义双引号。多转一层反斜杠会让 C:\a\node.exe 变成 C:\\a\\node.exe。
+            $rendered = '"' + ([string]$v).Replace('"','\"') + '"'
+        }
+        $rx = '(?m)^([ \t]*\$CONFIG_' + [regex]::Escape($k) + '[ \t]*=[ \t]*).*$'
+        # GetNewClosure 把 $rendered 绑进委托：PowerShell 的 scriptblock -> 委托
+        # 转换在个别版本上作用域行为不同，不闭包会取到空值。
+        $evaluator = { param($mm) $mm.Groups[1].Value + $rendered }.GetNewClosure()
+        $text = [regex]::Replace($text, $rx, [System.Text.RegularExpressions.MatchEvaluator] $evaluator)
+    }
+
+    return @{ Text = $text; Merged = $merged; Undetected = $undetected }
+}
+
+# 写 <data>\defaults.json —— 给配置窗口的「恢复默认」按钮用。
+#
+# 页面点了「恢复默认」后，会把这里给出的**建议默认配置**填进表单，
+# 由用户确认后再点「保存」写盘 —— 绝不直接覆盖 Config.ps1。
+#
+# 值与 Install.cmd 用的是同一套探测逻辑（Find-NodeExe / Find-DshCli、
+# 用户目录下的 .dsh 与 Documents\workspace、默认端口），保证两边一致。
+#
+# **必须走 -Layout**：输出位置是数据目录（$Layout.DefaultsJson），模板在
+# confighost\（$Layout.Template）。旧实现按 <Root>\ConfigHost\ 拼，新布局下目录不存在，
+# 会静默返回 $false 让 defaults.json 永不生成（Step 3b 的阻塞项）。
+function Write-DefaultsJsonFromTemplate {
+    param([Parameter(Mandatory=$true)] $Layout)
+
+    $tpl = Get-TemplatePath -Layout $Layout
+    $outPath = $Layout.DefaultsJson
+    $dir = Split-Path -Parent $outPath
     if (-not (Test-Path -LiteralPath $dir -PathType Container)) {
-        Write-Host '   [页面] 没有 ConfigHost 目录，跳过 defaults.json' -ForegroundColor DarkGray
+        # 数据目录是安装第一步就建的；走到这里说明调用方给的 Layout 不对。
+        Write-Host ("   [页面] 数据目录不存在（{0}），跳过 defaults.json" -f $dir) -ForegroundColor DarkGray
         return $false
     }
     if (-not (Test-Path -LiteralPath $tpl -PathType Leaf)) {
-        Write-Host ("   [页面] 缺少默认模板 {0}，无法生成 defaults.json" -f $script:TemplateRelPath) -ForegroundColor Red
-        Add-Problem ("缺少默认模板 " + $script:TemplateRelPath)
+        Write-Host ("   [页面] 缺少默认模板 {0}，无法生成 defaults.json" -f $Layout.Template) -ForegroundColor Red
+        Add-Problem ("缺少默认模板 " + $Layout.Template)
         return $false
     }
 
@@ -541,9 +734,9 @@ function Write-DefaultsJsonFromTemplate {
     }
 
     $json = $vals | ConvertTo-Json -Depth 3
-    [System.IO.File]::WriteAllText((Join-Path $dir 'defaults.json'), $json,
+    [System.IO.File]::WriteAllText($outPath, $json,
         (New-Object System.Text.UTF8Encoding($false)))
-    Write-Host ("   [页面] defaults.json 已按模板生成（{0} 项）-> $dir" -f $vals.Count) -ForegroundColor Green
+    Write-Host ("   [页面] defaults.json 已按模板生成（{0} 项）-> {1}" -f $vals.Count, $outPath) -ForegroundColor Green
     return $true
 }
 
@@ -586,7 +779,7 @@ function Get-AutostartShortcuts {
 
 function Get-LauncherShortcutPath {
     param([Parameter(Mandatory=$true)] $Layout)
-    return (Join-Path $Layout.Root $script:LauncherShortcutName)
+    return $Layout.LauncherShortcut
 }
 
 # 建立/修复根目录的 DshLauncher.lnk。目标就是托盘 EXE。
@@ -607,6 +800,29 @@ function Write-LauncherShortcut {
 
     if (Test-Path -LiteralPath $path) {
         Write-Host ("   {0,-30} 已就绪，指向托盘 EXE" -f $script:LauncherShortcutName) -ForegroundColor Green
+    }
+}
+
+# 建立/修复根目录的 DshLauncherDaemon.lnk。目标就是 daemon EXE。
+#
+# 与 launcher\ 下的「自启源文件」不同：这是根目录里给用户手动双击的入口，
+# 窗口样式 1（正常），且**不经过 VBS** —— 用户主动启动时应该看得见窗口。
+function Write-DaemonShortcut {
+    param([Parameter(Mandatory=$true)] $Layout)
+
+    $target = $Layout.DaemonExe
+    if (-not (Test-Path -LiteralPath $target -PathType Leaf)) {
+        Write-Host ("   {0,-30} 跳过（daemon EXE 不存在：{1}）" -f $script:DaemonShortcutName, $target) -ForegroundColor Yellow
+        Add-Problem ("快捷方式目标不存在: " + $target)
+        return
+    }
+
+    Write-AutostartShortcut -ShortcutPath $Layout.DaemonShortcut -TargetPath $target `
+        -WorkingDirectory (Split-Path -Parent $target) -IconPath $target `
+        -Description 'DSH Web Launcher Daemon（启动守护进程）' -WindowStyle 1
+
+    if (Test-Path -LiteralPath $Layout.DaemonShortcut) {
+        Write-Host ("   {0,-30} 已就绪，指向 daemon EXE" -f $script:DaemonShortcutName) -ForegroundColor Green
     }
 }
 
@@ -664,38 +880,62 @@ function Sync-StartupShortcuts {
 # 安装体检：Install 收尾调用，Fixed 也可单独调用
 # ==========================================================================
 # 只读，不修任何东西。返回 Level/Item/Detail 列表，由调用方决定怎么显示。
-# Level: OK / WARN / FAIL
+# Level: OK / INFO / WARN / FAIL
+#
+# R3（组件缺失要降级，不能报错）：**先判定哪些组件真的装了**，再按组件决定检查项。
+# 判定标准一律是「组件入口文件是否存在」（Test-Path -PathType Leaf），不读任何清单
+# —— 清单只在源码树里有，用户机器上没有。
+#   · 组件没装  -> 该组件的所有检查项记 INFO（信息，不参与失败计数）
+#   · 组件装了  -> 保持原来的 OK / WARN / FAIL 判定
+# 这样「只勾了 launcher」或「手删了 confighost\DshConfigHost.exe」都不会刷 FAIL，
+# 而真装坏了的组件仍然会 FAIL。
 
 function Test-InstallIntegrity {
     param([Parameter(Mandatory=$true)] $Layout)
 
     $r = @()
 
-    # --- 关键文件在位 ---
+    # --- 已装组件 ---
+    $hasDaemon     = Test-Path -LiteralPath $Layout.DaemonExe     -PathType Leaf
+    $hasLauncher   = Test-Path -LiteralPath $Layout.TrayExe       -PathType Leaf
+    $hasConfigHost = Test-Path -LiteralPath $Layout.ConfigHostExe -PathType Leaf
+    $installed = @()
+    if ($hasLauncher)   { $installed += 'launcher' }
+    if ($hasConfigHost) { $installed += 'confighost' }
+    if ($hasDaemon)     { $installed += 'daemon' }
+
+    # --- 关键文件在位（按组件归属）---
+    # Comp = 该文件属于哪个组件；组件没装就记 INFO 而不是 FAIL。
     $need = @(
-        @{ L='OK';   N='守护进程 DshLauncherDaemon.exe'; P=$Layout.DaemonExe;   Miss='FAIL' },
-        @{ L='OK';   N='托盘 DshLauncher.exe';           P=$Layout.TrayExe;     Miss='FAIL' },
-        @{ L='OK';   N='DshConfigHost.exe';              P=$Layout.ConfigHostExe; Miss='FAIL' },
-        @{ L='OK';   N='页面 index.html';                P=(Join-Path $Layout.WwwRoot 'index.html'); Miss='FAIL' },
-        @{ L='OK';   N='页面 app.js';                    P=(Join-Path $Layout.WwwRoot 'app.js');     Miss='FAIL' },
-        @{ L='OK';   N='默认模板 default-config.ps1';    P=$Layout.Template;    Miss='FAIL' },
-        @{ L='OK';   N='defaults.json';                  P=$Layout.DefaultsJson; Miss='WARN' }
+        @{ N='守护进程 DshLauncherDaemon.exe'; P=$Layout.DaemonExe;     Comp='daemon';     Miss='FAIL' },
+        @{ N='托盘 DshLauncher.exe';           P=$Layout.TrayExe;       Comp='launcher';   Miss='FAIL' },
+        @{ N='DshConfigHost.exe';              P=$Layout.ConfigHostExe; Comp='confighost'; Miss='FAIL' },
+        @{ N='页面 index.html';                P=[System.IO.Path]::Combine($Layout.WwwRoot, 'index.html'); Comp='confighost'; Miss='FAIL' },
+        @{ N='页面 app.js';                    P=[System.IO.Path]::Combine($Layout.WwwRoot, 'app.js');     Comp='confighost'; Miss='FAIL' },
+        @{ N='默认模板 default-config.ps1';    P=$Layout.Template;      Comp='confighost'; Miss='FAIL' },
+        @{ N='defaults.json';                  P=$Layout.DefaultsJson;  Comp='';           Miss='WARN' }
     )
     foreach ($it in $need) {
-        if ($it.P -and (Test-Path -LiteralPath $it.P -PathType Leaf)) {
+        $present = ($it.P -and (Test-Path -LiteralPath $it.P -PathType Leaf))
+        if ($present) {
             $sz = (Get-Item -LiteralPath $it.P).Length
             $r += [PSCustomObject]@{ Level='OK'; Item=$it.N; Detail=('{0:N0} B' -f $sz) }
+            continue
+        }
+        $compMissing = $false
+        if ($it.Comp -eq 'daemon')     { $compMissing = -not $hasDaemon }
+        if ($it.Comp -eq 'launcher')   { $compMissing = -not $hasLauncher }
+        if ($it.Comp -eq 'confighost') { $compMissing = -not $hasConfigHost }
+        if ($compMissing) {
+            $r += [PSCustomObject]@{ Level='INFO'; Item=$it.N
+                Detail=("未安装 {0} 组件，跳过（缺失：{1}）" -f $it.Comp, $it.P) }
         } else {
             $r += [PSCustomObject]@{ Level=$it.Miss; Item=$it.N; Detail='缺失：' + $it.P }
         }
     }
 
-    # DshConfigHost.exe 缺失是最常见的（它不在版本库里，要自己编译）
-    if (-not (Test-Path -LiteralPath $Layout.ConfigHostExe -PathType Leaf)) {
-        $r += [PSCustomObject]@{ Level='WARN'; Item='怎么办'; Detail='运行 ConfigHost\build.cmd（需要 .NET SDK）' }
-    }
-
     # --- 运行时配置 ---
+    # 配置是用户数据，与组件无关：缺了就是缺了（安装/初始化负责生成）。
     if (-not (Test-Path -LiteralPath $Layout.ConfigPs1 -PathType Leaf)) {
         $r += [PSCustomObject]@{ Level='FAIL'; Item='DshLauncherDaemon_Config.ps1'; Detail='缺失' }
         return $r
@@ -716,8 +956,11 @@ function Test-InstallIntegrity {
     $vals = Get-ConfigValuesFromText -Text $txt
     $r += [PSCustomObject]@{ Level='OK'; Item='配置可解析'; Detail=("$($vals.Count) 个 CONFIG_* 值") }
 
-    # 与模板比对字段齐全度
-    $tplVals = Get-TemplateConfigValues -TemplatePath $Layout.Template
+    # 与模板比对字段齐全度（模板属于 confighost 组件；没装就没有可比对的骨架）
+    $tplVals = $null
+    if (Test-Path -LiteralPath $Layout.Template -PathType Leaf) {
+        $tplVals = Get-TemplateConfigValues -TemplatePath $Layout.Template
+    }
     if ($null -ne $tplVals) {
         $missing = @()
         foreach ($k in $tplVals.Keys) { if (-not $vals.Contains($k)) { $missing += $k } }
@@ -760,15 +1003,24 @@ function Test-InstallIntegrity {
     }
 
     # --- 托盘 JSON ---
+    # R2 之后 daemonExe 是**相对安装根**的相对路径，但用户手上可能还有 0.3.0
+    # 写下的绝对路径 JSON。所以两种形式都必须接受：相对路径按安装根解析成绝对
+    # 路径后再比，绝对路径原样比。只比一种形式的话这里会永远 FAIL。
     if (Test-Path -LiteralPath $Layout.Json -PathType Leaf) {
         $jt = [System.IO.File]::ReadAllText($Layout.Json, [System.Text.Encoding]::UTF8)
-        $de = ([regex]::Match($jt, '"daemonExe"\s*:\s*"((?:\\.|[^"\\])*)"')).Groups[1].Value
-        $wp = ([regex]::Match($jt, '"webPort"\s*:\s*(\d+)')).Groups[1].Value
-        if ($de -and ($de -replace '\\\\','\') -eq $Layout.DaemonExe) {
+        $deRaw = ([regex]::Match($jt, '"daemonExe"\s*:\s*"((?:\\.|[^"\\])*)"')).Groups[1].Value
+        $deVal = ($deRaw -replace '\\\\','\')
+        $deAbs = $deVal
+        if ($deVal -and -not [System.IO.Path]::IsPathRooted($deVal)) {
+            $deAbs = [System.IO.Path]::Combine($Layout.Root, $deVal)
+        }
+        if ($deAbs -and ($deAbs.TrimEnd('\') -ieq $Layout.DaemonExe.TrimEnd('\'))) {
             $r += [PSCustomObject]@{ Level='OK'; Item='DshLauncher.json daemonExe'; Detail='指向本目录' }
         } else {
-            $r += [PSCustomObject]@{ Level='FAIL'; Item='DshLauncher.json daemonExe'; Detail="指向别处：$de（应为 $($Layout.DaemonExe)）→ 运行 Initialization.cmd" }
+            $r += [PSCustomObject]@{ Level='FAIL'; Item='DshLauncher.json daemonExe'
+                Detail="指向别处：$deVal（应为相对路径 daemon\DshLauncherDaemon.exe）→ 运行 Initialization.cmd" }
         }
+        $wp = ([regex]::Match($jt, '"webPort"\s*:\s*(\d+)')).Groups[1].Value
         if ($wp -and $port -and ([int]$wp -ne [int]$port)) {
             $r += [PSCustomObject]@{ Level='WARN'; Item='端口不一致'; Detail="托盘 webPort=$wp 而配置 CONFIG_PORT=$port" }
         }
@@ -777,16 +1029,20 @@ function Test-InstallIntegrity {
     }
 
     # --- 快捷方式：目标必须落在本安装目录内 ---
+    # 全部按组件存在性判定：launcher 没装就不检查托盘那两个，daemon 没装就不检查
+    # 守护进程那两个（R3 —— 没装不等于装坏）。
     try {
         $shell = New-Object -ComObject WScript.Shell
 
-        # 根目录那个「双击启动托盘」的入口：属于安装必备项，缺失或指错都要报
-        $lnkPath = Get-LauncherShortcutPath -Layout $Layout
-        if (-not (Test-Path -LiteralPath $lnkPath -PathType Leaf)) {
+        # 根目录「双击启动托盘」的入口
+        if (-not $hasLauncher) {
+            $r += [PSCustomObject]@{ Level='INFO'; Item=$script:LauncherShortcutName
+                Detail='未安装 launcher 组件，跳过' }
+        } elseif (-not (Test-Path -LiteralPath $Layout.LauncherShortcut -PathType Leaf)) {
             $r += [PSCustomObject]@{ Level='FAIL'; Item=$script:LauncherShortcutName
                 Detail='缺失（双击启动托盘的入口）→ 运行 Initialization.cmd' }
         } else {
-            $lt = $shell.CreateShortcut($lnkPath).TargetPath
+            $lt = $shell.CreateShortcut($Layout.LauncherShortcut).TargetPath
             if (-not $lt -or -not (Test-Path -LiteralPath $lt)) {
                 $r += [PSCustomObject]@{ Level='FAIL'; Item=$script:LauncherShortcutName
                     Detail="目标不存在：$lt → 运行 Initialization.cmd" }
@@ -798,8 +1054,41 @@ function Test-InstallIntegrity {
             }
         }
 
-        # 两个自启快捷方式（autostart\ 里的源文件）
+        # 根目录「双击启动守护进程」的入口
+        if (-not $hasDaemon) {
+            $r += [PSCustomObject]@{ Level='INFO'; Item=$script:DaemonShortcutName
+                Detail='未安装 daemon 组件，跳过' }
+        } elseif (-not (Test-Path -LiteralPath $Layout.DaemonShortcut -PathType Leaf)) {
+            $r += [PSCustomObject]@{ Level='FAIL'; Item=$script:DaemonShortcutName
+                Detail='缺失（双击启动守护进程的入口）→ 运行 Initialization.cmd' }
+        } else {
+            $dt = $shell.CreateShortcut($Layout.DaemonShortcut).TargetPath
+            if (-not $dt -or -not (Test-Path -LiteralPath $dt)) {
+                $r += [PSCustomObject]@{ Level='FAIL'; Item=$script:DaemonShortcutName
+                    Detail="目标不存在：$dt → 运行 Initialization.cmd" }
+            } elseif ($dt -ne $Layout.DaemonExe) {
+                $r += [PSCustomObject]@{ Level='WARN'; Item=$script:DaemonShortcutName
+                    Detail="指向 $dt（期望 daemon EXE）→ 运行 Initialization.cmd 校正" }
+            } else {
+                $r += [PSCustomObject]@{ Level='OK'; Item=$script:DaemonShortcutName; Detail='指向 daemon EXE' }
+            }
+        }
+
+        # launcher\ 下的两个自启源文件（Target 是 VBS 或托盘 EXE）
         foreach ($sc in (Get-AutostartShortcuts -Layout $Layout)) {
+            # 按目标组件判定：目标落在 daemon\ 就归 daemon，否则归 launcher
+            $owner = 'launcher'
+            if ($sc.Target -and $sc.Target.StartsWith($Layout.Root + '\daemon', [StringComparison]::OrdinalIgnoreCase)) {
+                $owner = 'daemon'
+            }
+            if ($owner -eq 'daemon' -and -not $hasDaemon) {
+                $r += [PSCustomObject]@{ Level='INFO'; Item=$sc.Name; Detail='未安装 daemon 组件，跳过' }
+                continue
+            }
+            if ($owner -eq 'launcher' -and -not $hasLauncher) {
+                $r += [PSCustomObject]@{ Level='INFO'; Item=$sc.Name; Detail='未安装 launcher 组件，跳过' }
+                continue
+            }
             if (-not (Test-Path -LiteralPath $sc.Src -PathType Leaf)) {
                 $r += [PSCustomObject]@{ Level='FAIL'; Item=$sc.Name; Detail='源文件缺失 → 运行 Initialization.cmd' }
                 continue
@@ -817,34 +1106,38 @@ function Test-InstallIntegrity {
         $r += [PSCustomObject]@{ Level='WARN'; Item='快捷方式检查'; Detail='读不了 .lnk（' + $_.Exception.Message + '）' }
     }
 
-    # --- WebView2 Runtime：DshConfigHost 的前置 ---
+    # --- WebView2 Runtime：DshConfigHost 的前置（只有装了 confighost 才有意义）---
     # 先查文件系统（能拿到版本号，也不依赖 GUID 有没有变），再退回注册表。
     # 实测本机：EdgeWebView\Application\154.0.4258.62\msedgewebview2.exe
     #           注册表 HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients
     #             \{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5} 的 pv 同值
-    $ver = $null
-    foreach ($dir in @("${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application",
-                       "$env:ProgramFiles\Microsoft\EdgeWebView\Application")) {
-        if (-not $dir -or -not (Test-Path -LiteralPath $dir)) { continue }
-        foreach ($v in (Get-ChildItem -LiteralPath $dir -Directory -ErrorAction SilentlyContinue)) {
-            if (Test-Path -LiteralPath (Join-Path $v.FullName 'msedgewebview2.exe') -PathType Leaf) {
-                $ver = $v.Name; break
+    if (-not $hasConfigHost) {
+        $r += [PSCustomObject]@{ Level='INFO'; Item='WebView2 Runtime'; Detail='未安装 confighost 组件，跳过' }
+    } else {
+        $ver = $null
+        foreach ($dir in @("${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application",
+                           "$env:ProgramFiles\Microsoft\EdgeWebView\Application")) {
+            if (-not $dir -or -not (Test-Path -LiteralPath $dir)) { continue }
+            foreach ($v in (Get-ChildItem -LiteralPath $dir -Directory -ErrorAction SilentlyContinue)) {
+                if (Test-Path -LiteralPath ([System.IO.Path]::Combine($v.FullName, 'msedgewebview2.exe')) -PathType Leaf) {
+                    $ver = $v.Name; break
+                }
+            }
+            if ($ver) { break }
+        }
+        if (-not $ver) {
+            foreach ($rk in ('HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+                             'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
+                             'HKCU:\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}')) {
+                if (Test-Path $rk) {
+                    $pv = (Get-ItemProperty -Path $rk -Name pv -ErrorAction SilentlyContinue).pv
+                    if ($pv) { $ver = $pv; break }
+                }
             }
         }
-        if ($ver) { break }
+        if ($ver) { $r += [PSCustomObject]@{ Level='OK'; Item='WebView2 Runtime'; Detail="已安装 $ver" } }
+        else { $r += [PSCustomObject]@{ Level='WARN'; Item='WebView2 Runtime'; Detail='没找到，DshConfigHost 可能打不开（Win11 自带，Win10 随 Edge 安装）' } }
     }
-    if (-not $ver) {
-        foreach ($rk in ('HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
-                         'HKLM:\SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}',
-                         'HKCU:\Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}')) {
-            if (Test-Path $rk) {
-                $pv = (Get-ItemProperty -Path $rk -Name pv -ErrorAction SilentlyContinue).pv
-                if ($pv) { $ver = $pv; break }
-            }
-        }
-    }
-    if ($ver) { $r += [PSCustomObject]@{ Level='OK'; Item='WebView2 Runtime'; Detail="已安装 $ver" } }
-    else { $r += [PSCustomObject]@{ Level='WARN'; Item='WebView2 Runtime'; Detail='没找到，DshConfigHost 可能打不开（Win11 自带，Win10 随 Edge 安装）' } }
 
     # --- 遗留协议注册（信息性）---
     if (Test-Path 'HKCU:\Software\Classes\dshlauncher') {
@@ -852,7 +1145,9 @@ function Test-InstallIntegrity {
     }
     return $r
 }
-# 把体检结果按级别打印并计数
+
+# 把体检结果按级别打印并计数。四级：OK / INFO / WARN / FAIL。
+# INFO 用深灰色（信息，不是问题，不参与失败计数）。
 function Show-Integrity {
     param([Parameter(Mandatory=$true)] $Layout)
 
@@ -860,17 +1155,30 @@ function Show-Integrity {
     Write-Host '── 数据校验 ────────────────────────────────────────────' -ForegroundColor Cyan
     $r = Test-InstallIntegrity -Layout $Layout
     foreach ($x in $r) {
-        $col = switch ($x.Level) { 'OK' { 'Green' } 'WARN' { 'Yellow' } default { 'Red' } }
-        $mark = switch ($x.Level) { 'OK' { '  ok ' } 'WARN' { 'WARN' } default { 'FAIL' } }
+        $col = switch ($x.Level) {
+            'OK'   { 'Green' }
+            'INFO' { 'DarkGray' }
+            'WARN' { 'Yellow' }
+            default { 'Red' }
+        }
+        $mark = switch ($x.Level) {
+            'OK'   { '  ok ' }
+            'INFO' { 'INFO' }
+            'WARN' { 'WARN' }
+            default { 'FAIL' }
+        }
         Write-Host ("   [{0}] {1,-30} {2}" -f $mark, $x.Item, $x.Detail) -ForegroundColor $col
     }
     $nf = @($r | Where-Object { $_.Level -eq 'FAIL' }).Count
     $nw = @($r | Where-Object { $_.Level -eq 'WARN' }).Count
+    $ni = @($r | Where-Object { $_.Level -eq 'INFO' }).Count
     Write-Host ''
     if ($nf -gt 0) {
-        Write-Host ("   有 $nf 项不通过。多数可用 Fixed.cmd 修复；缺 DshConfigHost.exe 请先运行 ConfigHost\build.cmd。") -ForegroundColor Red
+        Write-Host ("   有 $nf 项不通过。多数可用 Fixed.cmd 修复；缺 DshConfigHost.exe 请先运行 src\confighost\build.cmd。") -ForegroundColor Red
     } elseif ($nw -gt 0) {
         Write-Host ("   全部关键项通过，$nw 项提醒。") -ForegroundColor Yellow
+    } elseif ($ni -gt 0) {
+        Write-Host ("   全部关键项通过，$ni 项因组件未安装而跳过（INFO）。") -ForegroundColor Green
     } else {
         Write-Host '   全部通过。' -ForegroundColor Green
     }

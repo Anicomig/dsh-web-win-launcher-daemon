@@ -10,14 +10,24 @@
 #         注意：不包含安装目录里的任何东西。
 #
 #     [2] 删除「安装目录」= 清空本文件夹的内容
-#           · 保留 _backup\（历次快照可能还有用）
+#           · 保留：无（_backup 已随用户数据移到数据目录，安装根下没有要留的东西）
 #           · 需要额外输入确认词
 #           · 正在使用的文件可能删不掉，会列出来让你手动处理
 #
-#     [3] 清理「用户数据」= 你在这台机器上产生的东西
-#           · log\                              （运行日志）
-#           · DshLauncherDaemon_Config.ps1      （你的全部自定义配置）
+#     [3] 清理「用户数据」= 你在本机产生的东西，**整个数据目录**
+#           · DshLauncherDaemon_Config.ps1 / DshLauncher.json / defaults.json
+#             / install.json / _backup\
 #         如果第 [2] 步选了删除安装目录，这一步**自动跳过** —— 目录都没了，再清就没意义。
+#
+#     ⚠️ 安全闸（必须有）
+#     -----------------
+#     本脚本既可能从**安装根外的 scripts\** 启动（双击 uninstall.cmd 时
+#     $PSScriptRoot 是仓库/发行包的 scripts\，推导出的"安装根"是它的上一级），
+#     也可能由 uninstall.exe 传 -Root 启动。第 [2] 段会**删掉安装根下的所有内容**，
+#     没有闸的话从 scripts\ 误启动一次就会把整个仓库删掉。
+#     所以算出 $root 之后、任何删除之前，先检查「像不像一个安装根」：
+#     有 daemon\DshLauncherDaemon.exe 或 launcher\DshLauncher.exe 或 uninstall.exe
+#     才算。不像 -> 打印原因并 exit 2，一个文件都不动。
 #
 #     默认值一律是「不」。不申请管理员权限。
 #
@@ -26,15 +36,18 @@
 #       -DryRun            只打印将要做什么，一个文件都不动
 #       -Answer1/2/3 yes|no 预先给定答案，跳过提问
 #       -Root <路径>       对指定目录操作（配合临时克隆做验证）
+#       -DataDir <路径>    指定数据目录（默认走 Get-DataDir 规则）
+#       -StartupDir <路径> 指定启动文件夹（默认真实位置）
 #
 #     用法
 #     ----
-#     双击 ..\uninstall.cmd，或者：
+#     双击 ..\scripts\uninstall.cmd，或者：
 #         powershell -NoProfile -ExecutionPolicy Bypass -File scripts\Uninstall.ps1
 
 [CmdletBinding()]
 param(
     [string]  $Root,
+    [string]  $DataDir,
     [switch]  $DryRun,
     # 以下两个仅供测试注入，默认走真实位置
     [string]  $StartupDir,
@@ -101,18 +114,39 @@ function Remove-Target {
 try {
     Clear-Problems
     $root   = Get-InstallRoot -ScriptsDir $PSScriptRoot -Override $Root
-    $layout = Get-Layout -Root $root
+
+    # ---- 安全闸：不像安装根就拒绝，一个文件都不动 ----
+    # 覆盖三种情况：
+    #   ① 从 scripts\uninstall.cmd 误启动（仓库根没有 daemon\ / launcher\ / uninstall.exe）→ 拒绝
+    #   ② 由 uninstall.exe 传 -Root 正常卸载（根下有 uninstall.exe）→ 通过
+    #   ③ 用户手工 -Root 指到错误目录（不像安装根）→ 拒绝
+    $looksLikeInstall = (Test-Path -LiteralPath ([System.IO.Path]::Combine($root, 'daemon\DshLauncherDaemon.exe')) -PathType Leaf) -or
+                        (Test-Path -LiteralPath ([System.IO.Path]::Combine($root, 'launcher\DshLauncher.exe')) -PathType Leaf) -or
+                        (Test-Path -LiteralPath ([System.IO.Path]::Combine($root, 'uninstall.exe')) -PathType Leaf)
+    if (-not $looksLikeInstall) {
+        Write-Host ''
+        Write-Host ("拒绝删除：{0} 不像一个安装根（缺 daemon\DshLauncherDaemon.exe、launcher\DshLauncher.exe 与 uninstall.exe）。" -f $root) -ForegroundColor Red
+        Write-Host '  如果安装目录在别处，请用 -Root <路径> 明确指定。' -ForegroundColor Yellow
+        Write-Host '  本脚本没有改动任何文件。' -ForegroundColor Yellow
+        Write-Host ''
+        exit 2
+    }
+
+    $data   = Get-DataDir -InstallRoot $root -Override $DataDir
+    $layout = Get-Layout -Root $root -DataDir $data
     $startup = $StartupDir
     if (-not $startup) { $startup = [Environment]::GetFolderPath([Environment+SpecialFolder]::Startup) }
     $lad = $LocalAppDataDir
     if (-not $lad) { $lad = $env:LOCALAPPDATA }
-    $udf = Join-Path $lad 'DshConfigHost'
+    $udf = [System.IO.Path]::Combine($lad, 'DshConfigHost')
     $regKey  = 'HKCU:\Software\Classes\dshlauncher'
 
     Write-Host ''
     Write-Host '=====================================================' -ForegroundColor Yellow
     Write-Host '  DSH Web Launcher Daemon - 卸载' -ForegroundColor Yellow
     Write-Host '=====================================================' -ForegroundColor Yellow
+    Write-Host ("   安装根目录: {0}" -f $layout.Root)    -ForegroundColor DarkGray
+    Write-Host ("   数据目录:   {0}" -f $layout.DataDir) -ForegroundColor DarkGray
     if ($DryRun) {
         Write-Host '  *** DryRun 模式：只演示，不会改动任何东西 ***' -ForegroundColor Magenta
     }
@@ -160,11 +194,12 @@ try {
     Write-Host ''
     Write-Host '[2/3] 删除安装目录的内容' -ForegroundColor White
     Write-Host ("      位置：{0}" -f $root) -ForegroundColor DarkGray
-    # 根目录那个快捷方式在安装目录里，随它一起删；单独点出来是为了让用户知道
-    # 「托盘入口也会消失」，而不是以为只剩一个空壳。
-    Write-Host ('        · 含 {0}（双击启动托盘的入口）' -f $script:LauncherShortcutName) -ForegroundColor Gray
-    $keep = @('_backup')
-    Write-Host ('      保留：{0}\' -f ($keep -join '\, ')) -ForegroundColor DarkGray
+    # 根目录两个快捷方式在安装目录里，随它一起删；单独点出来是为了让用户知道
+    # 「双击入口也会消失」，而不是以为只剩一个空壳。
+    Write-Host ('        · 含 {0} 与 {1}（双击启动的入口）' -f $script:LauncherShortcutName, $script:DaemonShortcutName) -ForegroundColor Gray
+    # _backup 已随用户数据移到数据目录，安装根下没有要保留的东西
+    $keep = @()
+    Write-Host '        · 不保留任何条目（用户数据在数据目录，由第 [3] 段负责）' -ForegroundColor DarkGray
     $do2 = $false
     if (-not (Ask-YesNo -Question '   要删除安装目录里的内容吗？' -Preset $(if ($Yes) { 'y' } else { $Answer2 }))) {
         Write-Host '      未删除安装目录' -ForegroundColor DarkGray
@@ -214,11 +249,11 @@ try {
     if ($do2) {
         Write-Host '      安装目录已在上一步清空，这一步没有意义，自动跳过。' -ForegroundColor DarkGray
     } else {
-        Describe-Targets @($layout.LogDir, $layout.ConfigPs1)
-        $do3 = Ask-YesNo -Question '   要删除 log\ 与 DshLauncherDaemon_Config.ps1 吗？' -Preset $Answer3
+        # 目标 = 整个数据目录（配置 / 托盘 JSON / defaults / install.json / _backup）
+        Describe-Targets @($layout.DataDir)
+        $do3 = Ask-YesNo -Question '   要删除整个用户数据目录（配置、token、defaults、备份）吗？' -Preset $Answer3
         if ($do3) {
-            Remove-Target -Path $layout.LogDir    -Label 'log 目录'
-            Remove-Target -Path $layout.ConfigPs1 -Label 'DshLauncherDaemon_Config.ps1'
+            Remove-Target -Path $layout.DataDir -Label '用户数据目录'
         } else {
             Write-Host '      未清理用户数据' -ForegroundColor DarkGray
         }

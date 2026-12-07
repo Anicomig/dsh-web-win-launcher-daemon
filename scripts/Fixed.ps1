@@ -3,23 +3,29 @@
 #     能修什么
 #     --------
 #       [1] 彻底重置 DshLauncherDaemon_Config.ps1
-#             用 ConfigHost\default-config.ps1 整体覆盖，四项机器相关路径
+#             用 confighost\default-config.ps1 整体覆盖，四项机器相关路径
 #             重新探测本机写入。会先备份原文件。
 #             —— 这是唯一会整体覆盖配置的入口，Install / Initialization 都不碰它。
-#       [2] 重建 ConfigHost\defaults.json（由默认模板推导）
-#       [3] 重建 autostart\ 下两个 .lnk 源文件（绝对路径指向当前目录）
-#       [4] 修复 DshLauncher\DshLauncher.json（daemonExe / webPort）
+#       [2] 重建 defaults.json（由默认模板推导，落在**数据目录**）
+#       [3] 重建快捷方式：根目录 2 个入口 + launcher\ 下 2 个自启源
+#       [4] 修复 DshLauncher.json（数据目录里的 daemonExe / webPort）
 #       [5] 修复配置文件的编码与换行（统一 UTF-8 带 BOM + 纯 LF，不改任何值）
 #
 #     安全约定
 #     --------
-#       · 每一项动手前都把受影响文件复制到 _backup\<时间戳>-fixed\
+#       · 每一项动手前都把受影响文件复制到 <数据目录>\_backup\<时间戳>-fixed\
 #       · 不申请管理员权限，不写注册表
 #       · 结束跑一次完整体检，把还遗留的问题列出来
 #
+#     布局（重构后）
+#     --------------
+#       安装根  <root>\{launcher,confighost,daemon,plugins,log} + DshLauncher.lnk + DshLauncherDaemon.lnk
+#       用户数据 <data>\{DshLauncherDaemon_Config.ps1,DshLauncher.json,defaults.json,install.json,_backup}
+#       数据目录 = Get-DataDir 的四条优先级（发行版 %APPDATA%\DshLauncher，dev 树 <root>\data）
+#
 #     用法
 #     ----
-#     双击 ..\Fixed.cmd（菜单式，可多选），或者：
+#     双击 Fixed.cmd（菜单式，可多选），或者：
 #         powershell ... -File scripts\Fixed.ps1 -All
 #         powershell ... -File scripts\Fixed.ps1 -Fix 1,3   （或直接 Fixed.cmd 1,5）
 #         powershell ... -File scripts\Fixed.ps1 -Fix 1 -DryRun
@@ -59,7 +65,7 @@ function Fix-ResetConfig {
     Write-Host ''
     Write-Host '  [1] 彻底重置 DshLauncherDaemon_Config.ps1' -ForegroundColor White
     if (-not (Test-Path -LiteralPath $Layout.Template -PathType Leaf)) {
-        Write-Host ("      缺少默认模板 {0}，无法重置" -f $script:TemplateRelPath) -ForegroundColor Red
+        Write-Host ("      缺少默认模板 {0}，无法重置" -f $Layout.Template) -ForegroundColor Red
         Add-Problem '缺少默认模板，重置失败'
         return
     }
@@ -77,19 +83,20 @@ function Fix-ResetConfig {
 function Fix-DefaultsJson {
     param($Layout)
     Write-Host ''
-    Write-Host '  [2] 重建 ConfigHost\defaults.json' -ForegroundColor White
+    Write-Host '  [2] 重建 defaults.json（数据目录）' -ForegroundColor White
     if ($DryRun) { Write-Host '      [DryRun] 跳过' -ForegroundColor Magenta; return }
-    [void](Write-DefaultsJsonFromTemplate -Root $Layout.Root)
+    [void](Write-DefaultsJsonFromTemplate -Layout $Layout)
 }
 
 function Fix-Shortcuts {
     param($Layout, [string] $BackupRoot)
     Write-Host ''
-    Write-Host '  [3] 重建快捷方式（根目录入口 + autostart 两个源文件）' -ForegroundColor White
-    # 根目录那个是用户双击启动托盘的入口，属于安装必备项
-    $lnkPath = Get-LauncherShortcutPath -Layout $Layout
-    if (Test-Path -LiteralPath $lnkPath -PathType Leaf) {
-        Backup-File -Path $lnkPath -BackupRoot $BackupRoot | Out-Null
+    Write-Host '  [3] 重建快捷方式（根目录 2 个入口 + launcher\ 下 2 个自启源）' -ForegroundColor White
+    # 根目录那两个是用户双击启动托盘 / 守护进程的入口，属于安装必备项
+    foreach ($lnkPath in @($Layout.LauncherShortcut, $Layout.DaemonShortcut)) {
+        if (Test-Path -LiteralPath $lnkPath -PathType Leaf) {
+            Backup-File -Path $lnkPath -BackupRoot $BackupRoot | Out-Null
+        }
     }
     foreach ($sc in (Get-AutostartShortcuts -Layout $Layout)) {
         if (Test-Path -LiteralPath $sc.Src -PathType Leaf) {
@@ -98,18 +105,21 @@ function Fix-Shortcuts {
     }
     if ($DryRun) { Write-Host '      [DryRun] 跳过重建' -ForegroundColor Magenta; return }
     Write-LauncherShortcut -Layout $Layout
+    Write-DaemonShortcut   -Layout $Layout
     Write-AllAutostartShortcuts -Layout $Layout
 }
 
 function Fix-TrayJson {
     param($Layout, [string] $BackupRoot)
     Write-Host ''
-    Write-Host '  [4] 修复 DshLauncher\DshLauncher.json' -ForegroundColor White
+    Write-Host '  [4] 修复 DshLauncher.json（数据目录）' -ForegroundColor White
     $port = Resolve-Port -JsonPath $Layout.Json -ConfigPs1Path $Layout.ConfigPs1
     Backup-File -Path $Layout.Json -BackupRoot $BackupRoot | Out-Null
     if ($DryRun) { Write-Host '      [DryRun] 跳过写入' -ForegroundColor Magenta; return }
-    Write-JsonConfig -JsonPath $Layout.Json -DaemonExePath $Layout.DaemonExe -Port $port
-    Write-Host ("      [OK] daemonExe 指向本目录，webPort={0}" -f $port) -ForegroundColor Green
+    # -InstallRoot 必须传：daemonExe 要写成相对安装根的相对路径（R2）。
+    # 漏传就会写回绝对路径，托盘 JSON 搬目录后失效、体检也会判 FAIL。
+    Write-JsonConfig -JsonPath $Layout.Json -DaemonExePath $Layout.DaemonExe -Port $port -InstallRoot $Layout.Root
+    Write-Host ("      [OK] daemonExe 指向本目录（相对路径），webPort={0}" -f $port) -ForegroundColor Green
 }
 
 function Fix-Encoding {
@@ -174,9 +184,9 @@ try {
     if (-not $Fix -and -not $All) {
         Write-Host ''
         Write-Host '  1) 彻底重置 DshLauncherDaemon_Config.ps1（用默认模板覆盖，先备份）' -ForegroundColor Gray
-        Write-Host '  2) 重建 defaults.json' -ForegroundColor Gray
-        Write-Host '  3) 重建快捷方式（根目录启动入口 + autostart 两个源文件）' -ForegroundColor Gray
-        Write-Host '  4) 修复 DshLauncher.json' -ForegroundColor Gray
+        Write-Host '  2) 重建 defaults.json（数据目录）' -ForegroundColor Gray
+        Write-Host '  3) 重建快捷方式（根目录 2 个入口 + launcher 下 2 个自启源）' -ForegroundColor Gray
+        Write-Host '  4) 修复 DshLauncher.json（数据目录）' -ForegroundColor Gray
         Write-Host '  5) 修复配置编码 / 换行（不改值）' -ForegroundColor Gray
         Write-Host '  a) 全部执行' -ForegroundColor White
         Write-Host ''

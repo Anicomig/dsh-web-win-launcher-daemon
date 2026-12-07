@@ -122,7 +122,7 @@
 
 | 套件 | 命令 | 断言数 |
 |---|---|---|
-| PowerShell | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1` | **717**（BuildRelease 71 / DaemonPaths 54 / E2E 83 / Framework 40 / InstallJson 13 / Layout 30 / PathParity 345 / Scripts 76 / Toolchain 5） |
+| PowerShell | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1` | **752**（BuildRelease 71 / DaemonPaths 54 / E2E 83 / Framework 40 / InstallJson 13 / Layout 30 / Migrate 35 / PathParity 345 / Scripts 76 / Toolchain 5） |
 | 托盘 C# | `dotnet test src\launcher\tests\Tray.Tests.csproj` | **32**（16 路径 + 8 TrayConfig + 5 ShortcutSelfHeal + 3 ComponentPresence） |
 | ConfigHost C# | `dotnet test src\confighost\tests\ConfigHost.Tests.csproj` | **48**（19 原有 + 11 路径 + 18 T9 AppEnv） |
 | 页面逻辑 | `node --test src\tools\test-page-logic.mjs` | **16** |
@@ -1953,6 +1953,51 @@ function Write-InstallJson {
 - 实现提交：`a644887` feat(scripts): single implementation for install.json read/write
   （3 files changed, 228 insertions(+), 16 deletions(-)）
 - 本记录提交：紧随其后的 `docs: record A2 single install.json implementation`
+
+
+### A3 记录（scripts/Migrate.ps1 —— 旧布局迁移）
+
+状态：完成
+提交：`5d66b45` feat(scripts): migrate legacy layout without losing user config
+
+#### 与主表一致的部分
+- 命令行契约：`powershell -File scripts\Migrate.ps1 -Root <旧根> [-TargetRoot <新根>] [-DataDir <数据目录>] [-BackupRoot <备份目录>] [-Version <版本>] [-DryRun]`
+- 退出码：`0` = 迁移完成**或**"没检测到旧布局，什么都没做"；`1` = 失败（旧目录原封不动）；`2` = 参数错误
+- 复用 B2 的 `Merge-ConfigFromOld` / `Write-JsonConfig` / `Get-Layout` / `Resolve-Port` / `Write-InstallJson`，
+  **没有重写任何一份实现**
+- `Get-TemplatePath` 实际签名是 `-Layout`（不是计划正文写的 `-Root`）——计划正文有误，已按实际签名实现
+
+#### 与主表不一致的部分（必须逐条列出）
+- **新增 `-SkipProcessCheck` 开关（仅测试用）**：本机真的有一个托盘 + daemon 在运行，
+  进程检查会正确地拦截迁移，测试就跑不了。该开关只跳过检查，生产路径永远做检查。
+  `Migrate.Tests.ps1` 第 6 段**用真实的 `DshConfigHost` 进程**验证拦截仍然生效（不是 mock）。
+- **二进制搬移规则比计划更严**：计划测试写的是"托盘必须搬到 launcher\"，但审查修正 #1 要求
+  **不覆盖 Inno 刚装好的新版本**。两者在"新根为空"时一致，在"新根已有新版本"时冲突。
+  实现取审查修正：**目标已存在 -> 保留新版本（记 "保留已存在的新版本"）；目标不存在 -> 搬过去**。
+  两种情况都有独立测试。
+
+#### 主表未覆盖但下游（A4 uninstall.exe / A6 .iss）需要知道的
+1. `Get-Layout` 在 **PS 侧叫 `TrayDir`，C# 侧叫 `LauncherDir`**（§1.2 / §1.5 的命名差异）。
+   写脚本时用 `$Layout.TrayDir`，写 C# 时用 `Paths.LauncherDir`。本次就踩了这个坑
+   （`The property 'LauncherDir' cannot be found on this object`）。
+2. **回滚机制已实测有效**：迁移中途出错时自动从备份恢复旧目录，退出 1。
+3. `install.json` 里 `installRoot` 是 **JSON 转义后**的路径（反斜杠变两个）。
+   比对时要**字面** `.Replace('\','\\')`，用正则 `-replace` 会多转一层。
+
+#### 验证证据（实际跑过的命令与输出）
+- `Run-Tests.ps1 -Filter Migrate` → **35 条断言，0 失败**，exit 0
+- 全量 `Run-Tests.ps1` → **752 条断言，0 失败**（717 基线 + 35）
+- Tray 32 / ConfigHost 48 / node 16 → 全绿
+- `Migrate.ps1` 与 `Migrate.Tests.ps1` → BOM `239 187 191`、语法 0 错误
+- `-Root` 不存在 → exit **2**
+- 已是新布局 → exit **0**，不建备份目录
+- `-DryRun` → exit **0**，旧目录/数据目录/备份目录均未被创建
+- **真实进程拦截**：启动一个名为 `DshConfigHost.exe` 的进程后迁移 → exit **1**，
+  旧目录 `DshLauncher\` 原封不动
+- **不覆盖新版本**：在新根预置内容为 `NEW-VERSION` 的 exe → 迁移后仍是 `NEW-VERSION`
+- 旧配置的 `9999` / `D:\my\node.exe` / `C:\Users\me\.dsh` 全部存活；无 `__DETECT_*__` 残留
+- 托盘 JSON 的 `openMode: app` / `edgeAppId` / `webPort: 3081` 全部保留，
+  `daemonExe` 改写为 `daemon\DshLauncherDaemon.exe`
 
 ---
 

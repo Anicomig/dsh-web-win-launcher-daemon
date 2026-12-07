@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>pathprobe</AssemblyName>
+    <RootNamespace>PathProbe</RootNamespace>
+    <!-- 发布位置固定为 dist\tools\pathprobe\，T7 的 parity 测试直接调那里的 pathprobe.exe -->
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\..\shared\PathResolver.cs" Link="PathResolver.cs" />
+  </ItemGroup>
+</Project>

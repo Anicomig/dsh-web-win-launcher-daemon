@@ -22,5 +22,10 @@
     -->
     <Compile Include="..\ConfigEditor.cs" Link="ConfigEditor.cs" />
     <Compile Include="..\FolderTarget.cs" Link="FolderTarget.cs" />
+    <!--
+      PS 与 C# 共用的唯一路径实现（T6）。pathprobe 与 Tray.Tests 编译的是同一个文件；
+      不要复制一份进来，否则三处会各自漂移。
+    -->
+    <Compile Include="..\..\shared\PathResolver.cs" Link="PathResolver.cs" />
   </ItemGroup>
 </Project>

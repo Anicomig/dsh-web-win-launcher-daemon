@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWindowsForms>false</UseWindowsForms>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <LangVersion>latest</LangVersion>
+    <AssemblyName>Tray.Tests</AssemblyName>
+    <RootNamespace>Tray.Tests</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="xunit" Version="2.9.2" />
+    <PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />
+  </ItemGroup>
+  <ItemGroup>
+    <!--
+      只编纯逻辑文件，不引用托盘宿主项目（宿主是 WinExe + WinForms，引用会带来额外麻烦）。
+      PathResolver.cs 是 PS 与 C# 共用的唯一路径实现，被三个项目分别 <Compile Include>：
+      Tray.Tests（本文件）、ConfigHost.Tests、src/tools/pathprobe。
+    -->
+    <Compile Include="..\..\shared\PathResolver.cs" Link="PathResolver.cs" />
+  </ItemGroup>
+</Project>

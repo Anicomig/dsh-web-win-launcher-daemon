@@ -52,6 +52,15 @@
    否则 iscc 因源缺失失败。发行树里 `launcher\` 只有 `DshLauncher.exe` + `LaunchDshLauncherDaemon.vbs`。
 10. **发行树的 `daemon\` 里有 `DshLauncherDaemon.ps1`**（源码副本，用于承载注入后的版本号；
     ps2exe 产物无法事后打补丁）。这是**有意的**，不是多余文件。
+11. **测试统一入口已就位（T4 起）**：所有任务的红绿阶段一律用
+    `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1 [-Filter <名字>]`。
+    不要再手写 dot-source 的单文件命令。
+12. **测试文件共享同一个作用域**（dot-source 到一起）：
+    - 测试内部的临时变量**一律加前缀**（`$__dshXxx`），否则会覆盖 `Run-Tests.ps1` 的循环变量。
+    - **禁止**在测试文件里调用 `$script:Failures.Clear()` —— 会把其它测试文件已累积的真实失败一起抹掉。
+      需要"从零开始计"时用 delta 探针（记录 `Count` 前后差值）。
+13. **`Assert-Throws` 内部固定 `$ErrorActionPreference='Continue'`**，
+    保证在 `Run-Tests.ps1`（设了 `Stop`）与手动调用两种环境下结果一致。
 
 ---
 
@@ -109,7 +118,25 @@
 | | `src/daemon/build.cmd` | 产出 `dist\dev-install\daemon\DshLauncherDaemon.exe`；接受可选 `-Out <dir>`。**必须带 `-noError`，且编译后检查产物存在性** |
 | **T3** | `build/components.json` | 结构见 §1.4。**`version` 当前 = `0.3.0`**；`appId` = `{D5A7E2C1-4B93-4F08-9E6D-3A1B7C5D8E24}`（固定） |
 | | `build/Build-Release.ps1` | `-Out <dir>`（默认 `dist\release`）、`-Version <v>`（默认取 manifest）、`-SkipPlugins`。产出：发行树（`launcher\` `confighost\` `daemon\` `plugins\` `log\`）+ **`<-Out 的父目录>\release-meta\version.txt`** + 同目录 `tray-build.cmd`。**发行树不得含 `data\` / `scripts\` / `autostart\`**。含 `-Out` 安全闸（拒绝仓库根及其祖先）与产物的 `icacls /setintegritylevel Medium` |
-| **T4** | `scripts/tests/Run-Tests.ps1` | `-Filter <子串>`。跑同目录所有 `*.Tests.ps1`，打印断言数与失败数，任一失败 → 退出码 1 |
+| **T4** | `scripts/tests/Run-Tests.ps1` | `-Filter <子串>`。跑同目录所有 `*.Tests.ps1`（排序，排除 `TestFramework.ps1`），每个文件打印 `── <name>` 与 `断言 N 条，失败 M 条`，结尾打印总计；任一失败 → 退出码 1；**无匹配文件 → 打印「（没有匹配的测试文件）」且退出码 0**。**当前全集：143 条断言** |
+| | `scripts/tests/TestFramework.ps1` | **11 个函数全部就位**（签名见下）。`Get-TestSummary` → `@{Failures=<int>; Assertions=<int>}`。断言**永不抛异常** |
+| | `scripts/tests/Framework.Tests.ps1` | 基座自测（40 条断言）；**不得**用 `$script:Failures.Clear()`（会抹掉其它文件已累积的失败），用 delta 探针 |
+
+11 个函数签名（**下游写测试时只用这些**）：
+
+```powershell
+Add-Failure           ([string] $Message)
+Assert-True           ($Condition, [string] $Message)
+Assert-False          ($Condition, [string] $Message)
+Assert-Equal          ($Expected, $Actual, [string] $Message)      # 用 -eq，大小写不敏感
+Assert-FileExists     ([string] $Path, [string] $Message)
+Assert-FileNotExists  ([string] $Path, [string] $Message)
+Assert-Contains       ([string] $Haystack, [string] $Needle, [string] $Message)
+Assert-Throws         ([scriptblock] $Action, [string] $Message)
+New-TestDir           ([string] $Prefix = 'dsh-test')              # 返回 %TEMP%\<prefix>-<guid>
+Remove-TestDir        ([string] $Path)                             # 不存在时静默
+Get-TestSummary       ()                                           # @{Failures=<int>; Assertions=<int>}
+```
 | **T5** | `src/daemon/DshLauncherDaemon.ps1` | 脚本级 `param()`：`-PrintPaths` `-ExeDir <p>` `-DataDir <p>` `-OutFile <p>`。函数 `Resolve-DaemonPaths -ExeDir <p> -DataDirOverride <p>` → 14 字段对象（§1.2）。`-PrintPaths` 写一行 JSON 到 `-OutFile`（无 `-OutFile` 才写 stdout），`exit 0`，**不读配置、不建日志目录、不进主循环** |
 | | `docs/path-rules.md` | §1.1 + §1.2 的成文表述 |
 | **T6** | `src/shared/PathResolver.cs` | 命名空间 `LauncherPaths`。**C# 5 语法**。`public static class PathResolver`：`const string DataDirEnvVar = "DSH_LAUNCHER_DATA"`、`ResolvedPaths Resolve(string exeDir)`、`ResolvedPaths Resolve(string exeDir, string dataDirOverride)`（后者**纯函数，不读环境变量**）。`public sealed class ResolvedPaths`：14 个 `public string` 属性，**setter 为 `internal set`** |

@@ -192,7 +192,18 @@ foreach ($comp in $components) {
     $copiedCount = 0
     $missing = New-Object System.Collections.ArrayList
     foreach ($entry in @($comp.runtime)) {
-        $r = Copy-ComponentItem -Entry ([string]$entry) -Roots $sourceRoots[$id] -DestDir $destDir
+        $roots = $sourceRoots[$id]
+        if ($id -eq 'launcher' -and ($InstallTimeShortcuts -contains [string]$entry)) {
+            # 这两个 .lnk 是 Install.ps1 在安装期生成的，**不是**发行物：
+            # 它们内部是绝对路径（Windows 快捷方式格式强制），而且指向生成它的那棵树。
+            # 开发机跑过一次 Install/E2E 之后，dev 树的 launcher\ 里就会存在这两份
+            # 指向本机 dist\dev-install 的 .lnk；若按「先 dev 树后源码树」的普通顺序
+            # 复制，发行树会带上指向开发者机器的快捷方式（装到用户机器上就是死链）。
+            # 所以这两项**只从源码树找**（那里永远没有 → 走下面的 InstallTimeShortcuts
+            # 分支记 WARN 跳过），绝不从 dev 树取。
+            $roots = @(Join-Path $RepoRoot 'src\launcher')
+        }
+        $r = Copy-ComponentItem -Entry ([string]$entry) -Roots $roots -DestDir $destDir
         if ($r.Copied) { $copiedCount += $r.Count } else { [void]$missing.Add([string]$entry) }
     }
 

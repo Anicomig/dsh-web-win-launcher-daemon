@@ -47,13 +47,27 @@ rmdir /s /q "runtimes"                        2>nul
 
 echo [2/4] dotnet publish (self-contained, single file, compressed) ...
 echo       version: %VERSION%
-dotnet publish "%PROJ%" -c Release -r win-x64 --self-contained true ^
-  /p:PublishSingleFile=true /p:EnableCompressionInSingleFile=true ^
-  /p:Version=%VERSION% ^
-  /p:DebugType=none /p:DebugSymbols=false ^
-  -o "%PUB%"
+call :publish
 if errorlevel 1 goto :fail
 if not exist "%PUB%\DshConfigHost.exe" goto :fail
+
+rem `dotnet publish` is INCREMENTAL: if a runtime file has gone missing from %PUB%
+rem (interrupted publish, manual cleanup, stale partial copy) MSBuild considers the
+rem outputs up to date and does NOT put it back. build.cmd used to check only the exe
+rem and wwwroot\index.html, so it printed "staged into ..." and exited 0 while the dev
+rem tree silently lost all six native dlls ? DshConfigHost.exe then fails to start.
+rem Verify every staged runtime file and, on the first miss, force one clean publish.
+set MISSING=
+for %%F in (WebView2Loader.dll D3DCompiler_47_cor3.dll PenImc_cor3.dll ^
+            PresentationNative_cor3.dll vcruntime140_cor3.dll wpfgfx_cor3.dll) do (
+  if not exist "%PUB%\%%F" set MISSING=%%F
+)
+if not "%MISSING%"=="" (
+  echo       %MISSING% missing from publish output - forcing a clean publish ...
+  rmdir /s /q "%PUB%" 2>nul
+  call :publish
+  if errorlevel 1 goto :fail
+)
 
 echo [3/4] staging into dev tree ...
 if not exist "%DEST%" mkdir "%DEST%"
@@ -69,13 +83,32 @@ rem without them the window opens blank and no config can be generated.
 xcopy /y /i /e "%ROOT%\wwwroot" "%DEST%\wwwroot" >nul
 copy /y "%ROOT%\default-config.ps1" "%DEST%\default-config.ps1" >nul
 
+rem The dev tree must be isomorphic to the release layout (it IS an install root),
+rem so every one of these must be present ? not just the exe.
 if not exist "%DEST%\DshConfigHost.exe" goto :fail
 if not exist "%DEST%\wwwroot\index.html" goto :fail
+if not exist "%DEST%\default-config.ps1" goto :fail
+for %%F in (WebView2Loader.dll D3DCompiler_47_cor3.dll PenImc_cor3.dll ^
+            PresentationNative_cor3.dll vcruntime140_cor3.dll wpfgfx_cor3.dll) do (
+  if not exist "%DEST%\%%F" (
+    echo BUILD FAILED - runtime dll not staged: "%DEST%\%%F" 1>&2
+    exit /b 1
+  )
+)
 
 echo [4/4] result
 for %%F in ("%DEST%\DshConfigHost.exe") do echo       exe bytes: %%~zF
 echo       staged into %DEST%
 goto :eof
+
+rem --- publish to %PUB% (shared by the normal and the clean-retry path) ---
+:publish
+dotnet publish "%PROJ%" -c Release -r win-x64 --self-contained true ^
+  /p:PublishSingleFile=true /p:EnableCompressionInSingleFile=true ^
+  /p:Version=%VERSION% ^
+  /p:DebugType=none /p:DebugSymbols=false ^
+  -o "%PUB%"
+exit /b %ERRORLEVEL%
 
 :fail
 echo.

@@ -114,6 +114,19 @@ try {
     # -SkipPlugins 时不得有 plugins\
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $out 'plugins'))) '-SkipPlugins 时发行树不得含 plugins\'
 
+    # 安装期生成的 .lnk **不得**进发行树（interfaces.md §0.9）。
+    # 开发机跑过一次 Install / E2E 之后，dev 树的 launcher\ 里就会有这两个 .lnk，
+    # 且它们内部是绝对路径（Windows 快捷方式格式强制）。组装器若照「先 dev 树后源码树」
+    # 的普通顺序复制，发行树会带上指向开发者机器的死链 —— 装到用户机器上必然打不开。
+    # 所以 launcher\ 里只允许 exe + vbs。
+    foreach ($m in @('LaunchDshLauncher.lnk', 'LaunchDshLauncherDaemon.lnk')) {
+        Assert-FileNotExists (Join-Path $out ('launcher\' + $m)) ('发行树不得含安装期生成的 launcher\' + $m + '（§0.9）')
+    }
+    $relLauncherFiles = @(Get-ChildItem -LiteralPath (Join-Path $out 'launcher') -File -Force -ErrorAction SilentlyContinue |
+        ForEach-Object { $_.Name } | Sort-Object)
+    Assert-Equal 'DshLauncher.exe,LaunchDshLauncherDaemon.vbs' ($relLauncherFiles -join ',') `
+        '发行树的 launcher\ 必须恰好是 exe + vbs（§0.9：两个自启 .lnk 是安装期生成的）'
+
     # 硬约束 R1：发行树**不得**有 data\ 目录 —— 它的存在就是「这是 dev 树」的标记
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $out 'data'))) '发行树不得含 data\ 目录'
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $out 'scripts'))) '发行树不得含 scripts\ 目录'

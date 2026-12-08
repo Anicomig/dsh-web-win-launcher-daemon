@@ -98,7 +98,7 @@ suffix = digest[0..7] 各字节转两位小写十六进制，拼接   // 16 个�
 result = "Local\DshLauncher." + component + ".Exit." + suffix
 ```
 
-- [ ] **Step 1: 写 C# 实现**
+- [x] **Step 1: 写 C# 实现**
 
 `src/shared/ExitSignalName.cs`，C# 5 语法（不许用 `var` 之外的 C# 6+ 特性、不许用字符串插值）：
 
@@ -133,7 +133,7 @@ namespace LauncherPaths
 }
 ```
 
-- [ ] **Step 2: 写 PS 实现**
+- [x] **Step 2: 写 PS 实现**
 
 在 `scripts/_Common.ps1` 的 `Show-Integrity` 函数之后追加（**改完补 UTF-8 BOM**）：
 
@@ -161,7 +161,7 @@ function Get-ExitEventName {
 }
 ```
 
-- [ ] **Step 3: 把新文件加进三个项目的编译列表**
+- [x] **Step 3: 把新文件加进三个项目的编译列表**
 
 `src/launcher/tests/Tray.Tests.csproj`、`src/confighost/tests/ConfigHost.Tests.csproj`、`src/tools/pathprobe/pathprobe.csproj` 的 `<ItemGroup>` 里各加一行（与已有的 `PathResolver.cs` 并列）：
 
@@ -171,7 +171,7 @@ function Get-ExitEventName {
 
 （`src/confighost/tests` 与 `src/tools/pathprobe` 的相对层级若不同，按各自已有 `PathResolver.cs` 那一行的层级照抄。）
 
-- [ ] **Step 4: 写失败的测试**
+- [x] **Step 4: 写失败的测试**
 
 `scripts/tests/ExitSignal.Tests.ps1`（**UTF-8 带 BOM**）：
 
@@ -206,17 +206,17 @@ Assert-True ((Get-ExitEventName -InstallRoot 'F:\A' -Component 'Tray') -match `
              '^Local\\DshLauncher\.Tray\.Exit\.[0-9a-f]{16}$') '事件名形状必须是 Local\DshLauncher.<C>.Exit.<16 hex>'
 ```
 
-- [ ] **Step 5: 跑测试确认它先红**
+- [x] **Step 5: 跑测试确认它先红**
 
 Run: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1 -Filter ExitSignal`
 Expected: 因为有 `Test-Path` + `Assert-True` 守卫，缺 `_Common.ps1` 会记 FAIL；补上 `_Common.ps1` 后若 `Get-ExitEventName` 未定义，`Assert-Equal` 收到 `$null` → FAIL。
 
-- [ ] **Step 6: 跑测试确认它绿**
+- [x] **Step 6: 跑测试确认它绿**
 
 Run: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1 -Filter ExitSignal`
 Expected: `断言 6 条，失败 0 条`
 
-- [ ] **Step 7: 加跨语言 parity 测试**
+- [x] **Step 7: 加跨语言 parity 测试**
 
 在 `scripts/tests/ExitSignal.Tests.ps1` 末尾追加。用 `src\tools\pathprobe` 旁边新建一个最小的 C# 探针太麻烦，改为**直接编译一个一次性探针**到 `dist\tmp\`：
 
@@ -263,12 +263,12 @@ finally {
 }
 ```
 
-- [ ] **Step 8: 跑测试确认 parity 绿**
+- [x] **Step 8: 跑测试确认 parity 绿**
 
 Run: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1 -Filter ExitSignal`
 Expected: `断言 14 条，失败 0 条`
 
-- [ ] **Step 9: 记录并提交**
+- [x] **Step 9: 记录并提交**
 
 在 `docs/superpowers/plans/interfaces.md` §2 追加 `### C1 记录`，写清：`Get-ExitEventName` / `ExitSignalName.For` 的签名、规范化规则（去尾 `\` + 小写）、`Local\` 前缀的原因、四个 `<Compile Include>` 的位置、新增断言数。
 
@@ -295,7 +295,7 @@ git commit -m "feat(exit): derive the graceful-exit event name identically in C#
   - `ExitSignal(string eventName, Control marshalTarget, EventHandler onExitRequested)`
   - `void Start()` / `void Dispose()`
 
-- [ ] **Step 1: 写接收端**
+- [x] **Step 1: 写接收端**
 
 `src/launcher/Tray/ExitSignal.cs`（C# 5，**不要**用 `async`、字符串插值、`nameof`）：
 
@@ -406,7 +406,7 @@ namespace DshLauncher.Tray
 }
 ```
 
-- [ ] **Step 2: 在 Program.cs 里装配**
+- [x] **Step 2: 在 Program.cs 里装配**
 
 `TrayApplicationContext` 加一个字段与构造参数。`RunTray` 里建一个只用来 marshaling 的 `Form`（不 `Show()`），装配 `ExitSignal`：
 
@@ -439,7 +439,7 @@ private static void OnGracefulExit(object sender, EventArgs e)
 }
 ```
 
-- [ ] **Step 3: 加进编译列表**
+- [x] **Step 3: 加进编译列表**
 
 `src/launcher/build.cmd` 的 `csc` 参数里，在 `"%PROJDIR%\Tray\NotifyIconHost.cs" ^` 之后加两行：
 
@@ -448,12 +448,12 @@ private static void OnGracefulExit(object sender, EventArgs e)
   "%PROJDIR%\..\shared\ExitSignalName.cs" ^
 ```
 
-- [ ] **Step 4: 重新编译托盘并确认能起**
+- [x] **Step 4: 重新编译托盘并确认能起**
 
 Run: `cmd /c src\launcher\build.cmd`
 Expected: 末行 `Built ...\dist\dev-install\launcher\DshLauncher.exe`，且 `icacls` 步骤没报错。
 
-- [ ] **Step 5: 手工验证信号真的能让托盘退出**
+- [x] **Step 5: 手工验证信号真的能让托盘退出**
 
 ```powershell
 $root = (Resolve-Path 'dist\dev-install').Path
@@ -470,12 +470,12 @@ $ev.Set(); $ev.Dispose()
 
 Expected: `活着=True` 然后 `5 秒内退出=True`。若托盘已在运行（单实例互斥体），先退出它再试。
 
-- [ ] **Step 6: 跑托盘单测确认没回归**
+- [x] **Step 6: 跑托盘单测确认没回归**
 
 Run: `dotnet test src\launcher\tests\Tray.Tests.csproj`
 Expected: `Passed! - Failed: 0, Passed: 32`
 
-- [ ] **Step 7: 记录并提交**
+- [x] **Step 7: 记录并提交**
 
 `interfaces.md` §2 追加 C2 记录：`ExitSignal` 的构造签名、`Start()` 返回 bool 的原因、marshaling Form 不 `Show()` 的事实、实测退出耗时。
 
@@ -497,7 +497,7 @@ git commit -m "feat(tray): accept a graceful exit request over a named event"
 - Produces: `DaemonController.StopDaemonGracefully(int waitMs) -> string`（人可读结果串，永不抛）
   - `StopDaemon()` 保留，语义改为「先请求礼貌退出，超时才 Kill」
 
-- [ ] **Step 1: 写 `StopDaemonGracefully`**
+- [x] **Step 1: 写 `StopDaemonGracefully`**
 
 在 `DaemonController` 里加。要点：
 
@@ -570,7 +570,7 @@ public string StopDaemonGracefully(int waitMs)
 
 `DaemonController.cs` 需要 `using System.Threading;`（若尚无）。
 
-- [ ] **Step 2: 把 `StopDaemon()` 改成「先礼貌、超时才强杀」**
+- [x] **Step 2: 把 `StopDaemon()` 改成「先礼貌、超时才强杀」**
 
 `StopDaemon()` 的开头改成先调 `StopDaemonGracefully(5000)`；若返回值以"已结束"或"未在运行"开头就直接返回它，否则走原有的 Kill 逻辑并在结果串里说明是强杀：
 
@@ -591,7 +591,7 @@ public string StopDaemon()
 
 把原 `StopDaemon` 的 Kill 主体原样提取成 `private string KillDaemonProcesses()`，行为不变（含 `p.Kill()` / `WaitForExit(3000)` / 计数与失败提示）。
 
-- [ ] **Step 3: 改托盘菜单的四个退出项**
+- [x] **Step 3: 改托盘菜单的四个退出项**
 
 `ContextMenuBuilder.cs`：
 
@@ -616,7 +616,7 @@ private void OnExitAll(object sender, EventArgs e)
 }
 ```
 
-- [ ] **Step 4: 重新编译并手工验证三种退出**
+- [x] **Step 4: 重新编译并手工验证三种退出**
 
 Run: `cmd /c src\launcher\build.cmd`
 
@@ -625,12 +625,12 @@ Run: `cmd /c src\launcher\build.cmd`
 2. 「退出 Daemon 及 Launcher」两者都消失，**且守护进程不是被强杀的**（`<root>\log\dsh_daemon_*.log` 末尾没有异常截断）。
 3. 「关闭 dsh web，Daemon 及 Launcher」三者都消失，`dsh web` 的 node 也没了。
 
-- [ ] **Step 5: 跑托盘单测**
+- [x] **Step 5: 跑托盘单测**
 
 Run: `dotnet test src\launcher\tests\Tray.Tests.csproj`
 Expected: `Failed: 0, Passed: 32`
 
-- [ ] **Step 6: 记录并提交**
+- [x] **Step 6: 记录并提交**
 
 `interfaces.md` §2 追加 C3 记录：`StopDaemonGracefully(int)` 签名与返回串前缀约定（`已结束` / `守护进程未在运行` 视为成功）、`StopDaemon()` 的新语义、`OnExitAll` 顺序调整的原因。
 
@@ -653,7 +653,7 @@ git commit -m "feat(tray): ask the daemon to exit before falling back to killing
 
 > **为什么不 dot-source `_Common.ps1`**：守护进程是 PS2EXE 编译的独立产物，现在完全自带一份路径实现（`Resolve-DaemonPaths`），刻意不依赖 `scripts\`。引入 `_Common.ps1` 会让它多一个运行期依赖，破坏"组件缺失可降级"。因此**在守护进程里内联一份同样的派生函数**，由 C1 的 parity 测试 + 本任务的静态断言共同保证三份实现一致。
 
-- [ ] **Step 1: 在 `-PrintPaths` 短路之后、配置加载之前插入接收端**
+- [x] **Step 1: 在 `-PrintPaths` 短路之后、配置加载之前插入接收端**
 
 位置：`src/daemon/DshLauncherDaemon.ps1` 里 `if ($PrintPaths) { ... exit 0 }` 之后、`# Config file loading.` 注释之前。**必须在这个位置**：`-PrintPaths` 是纯查询，不该建事件对象；而事件必须在主循环之前就绪。
 
@@ -723,7 +723,7 @@ function Wait-ExitOrSleep {
 
 > `Write-Log` 的定义在脚本更后面。把这段放在 `Write-Log` 定义**之后**、主循环**之前**会更安全 —— 实现时用「`function Write-Log` 的定义行」作为锚点，插在它之后。
 
-- [ ] **Step 2: 替换 7 处 `Start-Sleep`**
+- [x] **Step 2: 替换 7 处 `Start-Sleep`**
 
 把主循环与 `Invoke-Launch` / `Test-CanRestart` 里的每一处 `Start-Sleep -Seconds X` 换成 `Wait-ExitOrSleep -Seconds X`：
 
@@ -745,7 +745,7 @@ function Wait-ExitOrSleep {
 Run: `Select-String -Path src\daemon\DshLauncherDaemon.ps1 -Pattern 'Start-Sleep'`
 Expected: 只命中 `Wait-ExitOrSleep` 函数体内部那一处。
 
-- [ ] **Step 3: 补 BOM**
+- [x] **Step 3: 补 BOM**
 
 `src/daemon/DshLauncherDaemon.ps1` 含中文，`edit` 之后必须补 UTF-8 BOM：
 
@@ -755,7 +755,7 @@ $t = [System.IO.File]::ReadAllText($p, [System.Text.Encoding]::UTF8)
 [System.IO.File]::WriteAllText($p, $t, (New-Object System.Text.UTF8Encoding($true)))
 ```
 
-- [ ] **Step 4: 加静态断言**
+- [x] **Step 4: 加静态断言**
 
 在 `scripts/tests/DaemonPaths.Tests.ps1` 末尾追加（沿用该文件已有的 `$__dshDaemon` 路径变量）：
 
@@ -774,12 +774,12 @@ Assert-Equal 1 $__dshBareSleeps.Count '除 Wait-ExitOrSleep 内部外不得有�
 
 > `Assert-Equal` 的签名是 `($Expected, $Actual, [string] $Message)`，没有格式化参数 —— 断言消息里不要带 `-f`。
 
-- [ ] **Step 5: 跑测试**
+- [x] **Step 5: 跑测试**
 
 Run: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1 -Filter DaemonPaths`
 Expected: 全绿，断言数比改动前多 5 条。
 
-- [ ] **Step 6: 重新编译守护进程并手工验证**
+- [x] **Step 6: 重新编译守护进程并手工验证**
 
 ```powershell
 cmd /c src\daemon\build.cmd
@@ -797,7 +797,7 @@ $ok = $p.WaitForExit(15000)
 
 Expected: `退出=True`，**耗时 < 1000 ms**（远小于 15 秒的空闲轮询间隔）。日志末尾有 `=== exiting (graceful exit requested) ===`。
 
-- [ ] **Step 7: 记录并提交**
+- [x] **Step 7: 记录并提交**
 
 `interfaces.md` §2 追加 C4 记录：两个函数签名、为什么守护进程内联一份派生函数、8 处替换的行号对照、实测退出耗时、`-PrintPaths` 短路必须在事件创建之前。
 
@@ -818,7 +818,7 @@ git commit -m "feat(daemon): exit promptly on a named-event request instead of w
 - Consumes: 无（纯 PowerShell）
 - Produces: `Get-DshRunning` 的每个元素新增 `ExePath` 字段；函数签名不变
 
-- [ ] **Step 1: 写失败的测试**
+- [x] **Step 1: 写失败的测试**
 
 `scripts/tests/UninstallGraceful.Tests.ps1`（**UTF-8 带 BOM**）。这一条测的是"归属过滤"，用两个假安装根各放一个改名的 `timeout.exe`：
 
@@ -883,12 +883,12 @@ finally {
 }
 ```
 
-- [ ] **Step 2: 跑测试确认先红**
+- [x] **Step 2: 跑测试确认先红**
 
 Run: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1 -Filter UninstallGraceful`
 Expected: 3 条静态断言里 `ExecutablePath` / `KillRunning` / `Get-ExitEventName` 至少两条 FAIL；行为断言里"另一棵树不该被报出来"FAIL（现在的实现按进程名，两棵树都会被报）。
 
-- [ ] **Step 3: 改 `Get-DshRunning`**
+- [x] **Step 3: 改 `Get-DshRunning`**
 
 ```powershell
 # 正在运行的程序会锁住文件，导致卸载留下残骸。
@@ -924,16 +924,16 @@ function Get-DshRunning {
 }
 ```
 
-- [ ] **Step 4: 更新调用点**
+- [x] **Step 4: 更新调用点**
 
 `$running = Get-DshRunning` 改成 `$running = Get-DshRunning -InstallRoot $root`；输出里把 `Pids` 换成 `Pid`（现在是每进程一条）。等待循环里的复查同样传 `-InstallRoot $root`。
 
-- [ ] **Step 5: 跑测试确认绿**
+- [x] **Step 5: 跑测试确认绿**
 
 Run: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1 -Filter UninstallGraceful`
 Expected: 静态 3 条 + 行为 2 条，共 5 条，失败 0。
 
-- [ ] **Step 6: 补 BOM 并提交**
+- [x] **Step 6: 补 BOM 并提交**
 
 ```bash
 git add scripts/Uninstall.ps1 scripts/tests/UninstallGraceful.Tests.ps1 docs/superpowers/plans/interfaces.md
@@ -955,7 +955,7 @@ git commit -m "fix(uninstall): only treat processes under this install root as b
   - `$true` = 该组件的进程已全部消失（或本来就没在跑）
   - `$false` = 还有进程活着
 
-- [ ] **Step 1: 加 `Request-GracefulExit`**
+- [x] **Step 1: 加 `Request-GracefulExit`**
 
 `scripts/_Common.ps1`，紧跟在 `Get-ExitEventName` 之后：
 
@@ -996,7 +996,7 @@ function Request-GracefulExit {
 }
 ```
 
-- [ ] **Step 2: 改卸载脚本的等待逻辑**
+- [x] **Step 2: 改卸载脚本的等待逻辑**
 
 `scripts/Uninstall.ps1` 里"请现在退出它们"那段（现在最多等 60 秒、每秒复查）改成：
 
@@ -1007,7 +1007,7 @@ function Request-GracefulExit {
 
 **顺序必须是守护进程先、托盘后**：托盘存活期间不会拉起守护进程（已确认托盘无定时器），但守护进程存活会拉起 node；先让守护进程消失，后面处理 node 相关文件才不会被打断。
 
-- [ ] **Step 3: `log\` 锁住的诚实报告**
+- [x] **Step 3: `log\` 锁住的诚实报告**
 
 `[2/3] 删除安装目录的内容` 那段，在 `$locked` 收集之后追加对 `log\` 的特判：
 
@@ -1025,7 +1025,7 @@ if ($locked -contains 'log') {
 }
 ```
 
-- [ ] **Step 4: 加 `-KillRunning` 参数**
+- [x] **Step 4: 加 `-KillRunning` 参数**
 
 `param()` 里加：
 
@@ -1036,7 +1036,7 @@ if ($locked -contains 'log') {
     [switch]  $KillRunning,
 ```
 
-- [ ] **Step 5: 追加断言**
+- [x] **Step 5: 追加断言**
 
 `scripts/tests/UninstallGraceful.Tests.ps1` 末尾：
 
@@ -1052,12 +1052,12 @@ Assert-False ($__dshText -match "Get-Process[^\n]*'node'") '卸载脚本不得�
 
 > `$__dshText` 是 C5 Step 1 里已经读入的 `Uninstall.ps1` 全文，本任务复用同一个变量，不要重复读。
 
-- [ ] **Step 6: 跑测试**
+- [x] **Step 6: 跑测试**
 
 Run: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1 -Filter UninstallGraceful`
 Expected: 9 条断言，失败 0。
 
-- [ ] **Step 7: 补 BOM 并跑全套**
+- [x] **Step 7: 补 BOM 并跑全套**
 
 ```powershell
 foreach ($p in 'scripts\_Common.ps1','scripts\Uninstall.ps1') {
@@ -1069,7 +1069,7 @@ foreach ($p in 'scripts\_Common.ps1','scripts\Uninstall.ps1') {
 Run: `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1`
 Expected: `失败 0 条`（总数 = 841 + C1 的 14 + C4 的 5 + C5/C6 的 9 = 869，以实际跑出来的为准，**失败必须为 0**）。
 
-- [ ] **Step 8: 记录并提交**
+- [x] **Step 8: 记录并提交**
 
 ```bash
 git add scripts/_Common.ps1 scripts/Uninstall.ps1 scripts/tests/UninstallGraceful.Tests.ps1 docs/superpowers/plans/interfaces.md
@@ -1084,7 +1084,7 @@ git commit -m "feat(uninstall): request a graceful exit and explain what node ke
 - Modify: `dist\installer\Install.exe`、`dist\release\uninstall.exe`（重建产物，不入库）
 - Modify: `docs/superpowers/plans/interfaces.md` §2（C7 记录）
 
-- [ ] **Step 1: 重建全部产物**
+- [x] **Step 1: 重建全部产物**
 
 ```powershell
 cmd /c src\launcher\build.cmd
@@ -1095,7 +1095,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File build\Build-Release.ps1
 
 Expected: `Build-Release.ps1` 末行报告 `Install.exe` 已生成；`-CheckIss` 通过（生成的 `.iss` 与提交的一致）。
 
-- [ ] **Step 2: 端到端：装 → 改 → 卸（正常路径）**
+- [x] **Step 2: 端到端：装 → 改 → 卸（正常路径）**
 
 在 `F:\Programs\DshLauncher` 装一次，启动托盘与守护进程，然后从开始菜单点「卸载」，确认：
 
@@ -1105,13 +1105,13 @@ Expected: `Build-Release.ps1` 末行报告 `Install.exe` 已生成；`-CheckIss`
 4. 安装根最终只剩 `log\`（被 node 锁住）。
 5. 在托盘菜单点「关闭 dsh web」后重新跑卸载，`log\` 也消失，安装根整个消失。
 
-- [ ] **Step 3: 端到端：守护进程不响应时回退强杀**
+- [x] **Step 3: 端到端：守护进程不响应时回退强杀**
 
 手工造一个"没有退出事件"的守护进程（用旧版 exe，或直接把 `$script:EXIT_EVENT` 强制置 null 的构建），然后卸载：
 
 Expected: 打印"守护进程没有响应退出请求（未创建退出事件）"，随后**不**强杀（默认无 `-KillRunning`），并明确列出会留下什么。带 `-KillRunning` 时改为强杀并打印"已强制结束 PID xxx"。
 
-- [ ] **Step 4: 记录并提交**
+- [x] **Step 4: 记录并提交**
 
 `interfaces.md` §2 追加 C7 记录：四条构建链的命令、两次端到端的结果（含 `log\` 残留与清理后的对比）、强杀回退的表现、产物大小变化。
 

@@ -6,6 +6,10 @@
 |---|---|---|
 | `dsh-get-token-url/` | 让托盘直接取得当前 DSH Web 的带 token 地址 | 推荐（缺失时托盘回退到读日志） |
 
+插件是安装器里的**可选组件**（`build\components.json` 里 `defaultSelected: false`）：
+只有选「完整安装」或自定义勾选时才会被装到 `<安装根>\plugins\dsh-get-token-url\`。
+没装插件的用户仍然可以照常使用托盘与守护进程。
+
 ---
 
 ## 重要：插件是独立的 git 仓库（submodule）
@@ -59,8 +63,8 @@ github:Anicomig/dsh-get-token-url
 | 代价 | 对策 |
 |---|---|
 | 克隆本仓库时需要 `--recurse-submodules` 才有插件文件 | `git clone --recurse-submodules <url>`；CI 用 `actions/checkout` 的 `submodules: true` |
-| 插件改动要在**插件仓库**提交，本仓库只更新指针 | 改完插件先推插件仓库，再在��仓库 `git add plugins/dsh-get-token-url` 更新指针 |
-| 未初始化 submodule 时目录为空，发布包会缺插件 | `scripts/Sync-Release.ps1` 会检查并告警（见下） |
+| 插件改动要在**插件仓库**提交，本仓库只更新指针 | 改完插件先推插件仓库，再在本仓库 `git add plugins/dsh-get-token-url` 更新指针 |
+| 未初始化 submodule 时目录为空，发行树会缺插件 | `build\Build-Release.ps1` 检测到空目录时**跳过插件并打一行 WARN**，并在 `dist\release\plugins\` 放一份 `README.txt` 说明（否则 iscc 的 `plugins\*` 通配匹配不到文件、编译会失败）。安装包照样能出，只是不含插件 |
 
 ---
 
@@ -88,13 +92,15 @@ dsh plugin --profile web add "<本目录>/dsh-get-token-url"
 
 GUI：**插件 → 添加插件 → 选择本地目录**。
 
-### 从发布包装
+### 从安装根装
 
-发布包解压后自带 `plugins/dsh-get-token-url/`：
+勾了「DSH 插件」组件的用户，插件文件已经在安装根里：
 
 ```bash
-dsh plugin --profile web add "<解压目录>/plugins/dsh-get-token-url"
+dsh plugin --profile web add "<安装根>/plugins/dsh-get-token-url"
 ```
+
+没勾那个组件时安装根里没有 `plugins\`，用上面的一行 github 地址即可。
 
 ---
 
@@ -120,8 +126,10 @@ git commit -m "chore(plugin): bump dsh-get-token-url"
      —— 漏了会**静默**退回包名（`ERR_PACKAGE_PATH_NOT_EXPORTED`）
    - `files` 里包含 `locale`、`icon.svg`、patch 与全部运行文件
 4. 加进本目录，用 `git submodule add` 挂进来
-5. `node --test` 跑一遍该包自己的测试
-6. 把目录加进上面的表格
+5. **把组件加进 `build\components.json`**（`id` / `name` / `source` / `defaultSelected` / `runtime`），
+   否则安装器不会带上它 —— 发行树是按这份清单组装的
+6. `node --test` 跑一遍该包自己的测试
+7. 把目录加进上面的表格
 
 > 第 3 条里 `exports` 那行最容易漏。DSH 把"读不到元数据"当作"该插件没有元数据"，
 > 静默回退到包名，界面上**不报任何错**。

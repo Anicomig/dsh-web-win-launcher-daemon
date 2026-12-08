@@ -2270,7 +2270,7 @@ function Write-InstallJson {
 
 ### C1 记录（事件名派生：C# + PS 双实现 + parity）
 
-**提交**：待填
+**提交**：`76f2c7d`（C1）
 
 **为什么需要**：托盘是 `csc.exe` 编的 WinExe，守护进程是 PS2EXE 编的无控制台 exe，两者都没有输入通道，外部只能 `Kill`。`Kill` 让进程来不及写完日志，调用方也无法区分「正常退出」和「被杀」。
 
@@ -2324,7 +2324,7 @@ result = "Local\DshLauncher." + component + ".Exit." + suffix
 **已验证**：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1 -Filter ExitSignal` → `断言 17 条，失败 0 条`。
 ### C2 记录（托盘侧接收端）
 
-**提交**：待填
+**提交**：`40139f2`（C2）
 
 **新增文件**：`src/launcher/Tray/ExitSignal.cs`（C# 5）
 
@@ -2381,7 +2381,7 @@ using (var marshal = new Form())          // 永不 Show()
 **回归**：`dotnet test src\launcher\tests\Tray.Tests.csproj` → `失败: 0，通过: 32`。
 ### C3 记录（托盘菜单改走优雅退出）
 
-**提交**：待填
+**提交**：`92d0da8`（C3）
 
 **`DaemonController` 的新接口**：
 
@@ -2418,7 +2418,7 @@ private string KillDaemonProcesses();              // 原 StopDaemon 的 Kill �
 
 ### C4 记录（守护进程侧接收端）
 
-**提交**：待填
+**提交**：`92d0da8`（C4）
 
 **新增函数**（`src/daemon/DshLauncherDaemon.ps1`，都放在 `function Write-Log` **之后**，因为要写日志）：
 
@@ -2459,7 +2459,7 @@ private string KillDaemonProcesses();              // 原 StopDaemon 的 Kill �
 **新增断言**：`DaemonPaths.Tests.ps1` +5 条（4 条静态存在性 + 1 条"只剩 1 处裸 Start-Sleep"）。基线 858 → 863。
 ### C5 记录（卸载的进程检查按安装根过滤）
 
-**提交**：待填
+**提交**：`4ed899a`（C5）
 
 **发现的真 bug**：`Get-DshRunning` 只按进程名匹配。实测 —— 对着一棵只放了 `uninstall.exe` 的假安装根 DryRun，它把 **dev 树里的 `DshLauncherDaemon`（PID 43776）也报了出来**。真卸载会因此白等，还往 `Problems` 里写一条假残留。
 
@@ -2485,7 +2485,7 @@ foreach ($p in $procs) {
 
 ### C6 记录（卸载走优雅退出 + `log\` 锁住的诚实报告）
 
-**提交**：待填
+**提交**：`4ed899a`（C6）
 
 **`_Common.ps1` 新增**：
 
@@ -2545,7 +2545,7 @@ function Request-GracefulExit {
 **载体必须重建**：`Uninstall.ps1` 与 `_Common.ps1` 都是 `uninstall.exe` 的内嵌资源，`UninstallCarrier.Tests.ps1` 会逐字节比对内嵌副本与源文件。改完这两个脚本**必须**重新 `dotnet publish`，否则测试红。
 ### C7 记录（重建产物 + 端到端验证 + 两个连带缺陷）
 
-**提交**：待填
+**提交**：`b87cdb8`（C7）
 
 **四条构建链**（全部跑通）：
 

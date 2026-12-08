@@ -10,26 +10,36 @@
 
 ## 目录里都有什么
 
+源码在 `src\confighost\`，编译产物落在 `dist\dev-install\confighost\`
+（发行版是 `<安装根>\confighost\`）：
+
 | 条目 | 说明 |
 |---|---|
-| `DshConfigHost.exe` | 自包含单文件产物（约 59 MB，打包了 .NET 运行时）。**必须留在 `ConfigHost\` 下**，程序靠自身位置反推安装根目录 |
-| `WebView2Loader.dll` 等 6 个原生 dll | WebView2 与 WPF/WinForms 的原生依赖，随产物一起放这里 |
+| `DshConfigHost.exe` | 自包含单文件产物（约 60 MB，打包了 .NET 运行时）。**必须留在 `confighost\` 下**，程序靠自身位置反推安装根（`AppEnv.HostDir` = exe 所在目录，`InstallRoot` = 它的上一级） |
+| `WebView2Loader.dll` 等 6 个原生 dll | WebView2 与 WPF/WinForms 的原生依赖，随产物一起放这里（`WebView2Loader` / `D3DCompiler_47_cor3` / `PenImc_cor3` / `PresentationNative_cor3` / `vcruntime140_cor3` / `wpfgfx_cor3`） |
 | `wwwroot\index.html` `wwwroot\app.js` | 界面。改这两个文件**不需要重新编译**，程序直接读它们 |
-| `defaults.json` | 「恢复默认」用的值表，由 `Install.cmd` 从 `default-config.ps1` 推导生成 |
-| `default-config.ps1` | **默认配置模板**，是 `defaults.json` 与 `Fixed.cmd` 整体重置的唯一来源。机器相关四项是 `__DETECT_*__` 占位符，探测不到就保留占位符并报错，不会写假路径 |
-| `src\` | C# 源码与 `ConfigHost.csproj` |
-| `tests\` | xUnit 测试（配置写入保真 + 路径解析） |
+| `default-config.ps1` | **默认配置模板**，是 `defaults.json` 与 `Fixed.ps1` 整体重置的唯一来源。机器相关四项是 `__DETECT_*__` 占位符，探测不到就保留占位符并报 WARN，不会写假路径 |
+| `*.cs` | C# 源码（`Program`、`HostWindow`、`HostBridge`、`AppEnv`、`ConfigEditor`、`StartupManager`、`DaemonController`、`EdgeAppDetector`、`FolderTarget`、`RestartFlow`、`SelfTest`、`PageTest`） |
+| `ConfigHost.csproj` | 项目文件 |
+| `tests\` | xUnit 测试（配置写入保真 + 路径解析 + `AppEnv` + 文件夹图标目标），48 条 |
 | `build.cmd` | 重新编译本程序，需要 .NET SDK |
+
+**`defaults.json` 不在这个目录里**：它属于用户数据，住在数据目录
+（`%APPDATA%\DshLauncher\defaults.json`；dev 树是 `dist\dev-install\data\defaults.json`），
+由 `Install.ps1` 从 `default-config.ps1` 推导生成。
 
 ## 重新编译
 
-双击 `build.cmd`。它做四件事：清掉框架依赖时代的残留产物 → `dotnet publish`
-自包含单文件 → 把 exe 和 6 个原生 dll 拷进本目录 → 报告字节数。
+双击 `build.cmd`（或 `src\confighost\build.cmd`）。它做四件事：
+清掉框架依赖时代的残留产物 → `dotnet publish` 自包含单文件 →
+把 exe 和 6 个原生 dll 拷进 dev 树 → 报告字节数。版本号取自
+`build\components.json`（唯一真相），不是写死在脚本里。
 
-**不会**拷贝 `wwwroot`：页面资产本来就在 `ConfigHost\wwwroot`，它同时是发布输入，
-自我复制没有意义。
+**不会**拷贝 `wwwroot`：页面资产本来就在 `src\confighost\wwwroot`，它同时是发布输入，
+自我复制没有意义。`default-config.ps1` 会连同 `wwwroot\` 一起被复制进 dev 树 ——
+少了它们窗口打开是空白、也生成不出配置，所以 `build.cmd` 会逐个校验。
 
-改 `wwwroot\` 下的页面不需要重编 —— 只有改 `src\` 下的 C# 才需要。
+改 `wwwroot\` 下的页面不需要重编 —— 只有改 C# 才需要。
 
 ## 前置依赖
 
@@ -42,9 +52,9 @@
 
 | 参数 | 作用 |
 |---|---|
-| `--selftest` | 33 条只读断言：环境路径、配置读取保真、入参拒绝、路径校验、自启状态 |
+| `--selftest` | 41 条只读断言：环境路径、配置读取保真、入参拒绝、路径校验、自启状态 |
 | `--page-test` | 76 条真实页面 DOM 断言，零副作用（含「打开方式」写 JSON、Edge 网页应用检测） |
-| `--page-test-write` | 上一条 + 真实保存回路 + 开机自启翻转 + 重置撤销 + 真实重启守护进程 |
+| `--page-test-write` | 上一条 + 真实保存回路 + 开机自启翻转 + 重置撤销 + 真实重启守护进程（**需要 daemon 在跑**，否则 F 阶段会失败） |
 | `--print-env` | 打印程序看到的路径与版本 |
 | `--detect-app` | 扫描 Edge 会话数据，列出可识别的网页应用并试着匹配当前端口 |
 | `--detect-app-bridge` | 同上的桥方法形式（页面走的那条路），打印原始 JSON |
@@ -57,7 +67,9 @@
 ## 「打开方式」的存取
 
 它**不在** `DshLauncherDaemon_Config.ps1` 里，而是写进
-`DshLauncher\DshLauncher.json` 的 `openMode` / `edgeAppId`，**切换即写盘**。
+**数据目录**的 `DshLauncher.json`（`%APPDATA%\DshLauncher\DshLauncher.json`；
+dev 树是 `dist\dev-install\data\DshLauncher.json`）的 `openMode` / `edgeAppId`，
+**切换即写盘**。
 
 原因：ps1 的写入是"只替换已存在的行"，字段不在文件里会被静默跳过；JSON 是托盘的完整
 配置，写入必然是新增/替换。托盘每次右键重读该文件，所以菜单文本会立刻跟着变。
@@ -68,8 +80,11 @@
 ## 测试
 
 ```cmd
-cd tests && dotnet test          :: 配置写入保真 10 条 + 路径解析 9 条
-node ..\tools\test-page-logic.mjs :: 页面纯逻辑 16 条
+:: 从仓库根跑：组件测试 48 条
+dotnet test src\confighost\tests\ConfigHost.Tests.csproj
+
+:: 页面纯逻辑 16 条（无需构建）
+node --test src\tools\test-page-logic.mjs
 ```
 
 页面里 `app.js` 用一行 `/* ===== 以下是 UI ===== */` 把**纯逻辑**（解析、校验、

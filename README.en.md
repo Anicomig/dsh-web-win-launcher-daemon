@@ -4,23 +4,24 @@
 
 A small Windows daemon + tray app that keeps
 [DeepSeek Harness](https://github.com/deepseek-ai/dsh)'s `dsh web` GUI running.
-**No installer, no administrator rights** — everything lives in the right-click
+**Per-user install, no administrator rights** — everything lives in the right-click
 tray menu.
 
-- **Daemon** (`DshLauncherDaemon.exe`, ~50 KB, PS2EXE-built) — silently
+- **Daemon** (`daemon\DshLauncherDaemon.exe`, ~58 KB, PS2EXE-built) — silently
   supervises `node "<dsh>\lib\bin.js" web …`: restarts it on crash, captures
   the boot-marker log line, and runs with no console window at all.
-- **Tray** (`DshLauncher.exe`, ~100 KB, csc-built) — WinForms system-tray icon
-  with a dark rounded menu: open the web UI (default browser or installed Edge
+- **Tray** (`launcher\DshLauncher.exe`, ~119 KB, csc-built) — WinForms system-tray
+  icon with a dark rounded menu: open the web UI (default browser or installed Edge
   PWA), start/stop the daemon, start/restart/stop `dsh web`, open the log
   folder, launch the configuration window, exit.
-- **Config host** (`ConfigHost\DshConfigHost.exe`, self-contained single file,
+- **Config host** (`confighost\DshConfigHost.exe`, self-contained single file,
   ~60 MB) — a WebView2-based local window for editing the daemon's `.ps1`
   config, switching the launch mode, and managing the two startup switches.
 
-> **The whole folder is movable.** Every absolute path the runtime needs is
-> rewritten by `Initialization.cmd` against the *current* location — move or
-> rename the folder, run that one script, done.
+> **The install folder is movable.** Shortcuts store absolute paths, so the tray
+> verifies and rebuilds all four `.lnk` files on every start — move or rename the
+> folder, restart the tray once, done. No repair script required. You can also
+> re-run `Install.exe` from the install root and pick "repair".
 
 ## Windows prerequisites
 
@@ -38,51 +39,107 @@ tray menu.
   ```cmd
   npm install -g @deepseek-ai/dsh
   ```
-  `Install.cmd` auto-discovers
-  `<npm-global-root>\node_modules\@deepseek-ai\dsh\lib\bin.js` on first run.
+  The installer's initialisation step auto-discovers
+  `<npm-global-root>\node_modules\@deepseek-ai\dsh\lib\bin.js`.
 
-> No administrator rights are requested at any point. No registry keys are
-> written. No custom URL protocol is registered. The two startup shortcuts
-> live in the **current user's** Startup folder only.
+> No administrator rights are requested at any point. Nothing is written to
+> HKLM. No custom URL protocol is registered. The two startup shortcuts live in
+> the **current user's** Startup folder only.
 
 ## Install & first run
 
-1. **Unzip** `dsh-web-launcher-daemon-v0.3.0.zip` anywhere you like
-   (e.g. `D:\tools\dsh-web-launcher-daemon`). Avoid paths that require admin
-   rights to write to.
-2. **Double-click `Install.cmd`.** It will:
-   - verify the daemon, tray and config-host binaries are present;
-   - generate `ConfigHost\defaults.json` and `DshLauncherDaemon_Config.ps1`
-     from the default template, auto-detecting this machine's `node.exe`,
-     `dsh` CLI, `~\.dsh` and `Documents\workspace`;
-   - rebuild the three `.lnk` shortcuts (root `DshLauncher.lnk` plus the two
-     autostart sources under `autostart\`) so they point at the current folder;
-   - run a full integrity report.
-3. **Double-click `DshLauncher.lnk`** to start the tray. The icon appears in
-   the notification area (it may be folded under the `^` overflow chevron);
-   right-click it for the menu.
-4. **Right-click the tray → "启动后台 Daemon"** (Start background daemon). The
+1. **Run `Install.exe`** (the Inno Setup wizard). It installs to
+   `%LOCALAPPDATA%\Programs\DshLauncher` by default — you can pick any folder —
+   and **requires no administrator rights**.
+2. **Pick the components** (three presets — standard / full / custom — or tick
+   them one by one):
+
+   | Component | What you get | Selected by default |
+   |---|---|---|
+   | Tray | `launcher\`: `DshLauncher.exe` + `LaunchDshLauncherDaemon.vbs` | yes |
+   | Config window | `confighost\`: `DshConfigHost.exe` + 6 dlls + `wwwroot\` + `default-config.ps1` | yes |
+   | Daemon | `daemon\`: `DshLauncherDaemon.exe` | yes |
+   | DSH plugin | `plugins\dsh-get-token-url\` | no (only in "full") |
+
+   Components you do not select **leave nothing at all** in the install root, and
+   the tray / config window degrade gracefully ("component not installed") instead
+   of failing repeatedly.
+3. Installation then **runs initialisation automatically**: creates the user data
+   from the default template, rebuilds the shortcuts, detects this machine's
+   `node.exe` / `dsh` CLI / `~\.dsh` / `Documents\workspace`, and runs a full
+   integrity report. On failure the installer reports a readable error and exits
+   with a non-zero code.
+4. **Double-click `DshLauncher.lnk`** in the install root (or use *Start menu →
+   Start tray*) to start the tray. The icon appears in the notification area (it
+   may be folded under the `^` overflow chevron); right-click it for the menu.
+5. **Right-click the tray → "启动后台 Daemon"** (Start background daemon). The
    daemon starts silently; after a few seconds, **right-click → "打开网页
    (3080)"** opens the DSH web UI in your default browser.
 
 > The first time you open the page it asks you to log in — that is `dsh web`'s
 > own authentication, unrelated to this daemon. After that it remembers you.
+>
+> The install root also contains a copy of `Install.exe`: running it again means
+> "repair / reinstall". It detects the existing installation and offers to repair
+> it in place, do a fresh install, or uninstall first.
 
-*(The tray and config-window UI text is currently Chinese-only; the labels
-quoted above are what you will see on screen.)*
+### What the install root looks like
 
-## What the four entry scripts do
+```
+<install root>\
+├─ launcher\    DshLauncher.exe + LaunchDshLauncherDaemon.vbs
+├─ confighost\  DshConfigHost.exe + 6 dlls + wwwroot\ + default-config.ps1
+├─ daemon\      DshLauncherDaemon.exe (+ the version-injected .ps1 copy)
+├─ plugins\     dsh-get-token-url\        ← optional component
+├─ log\         dsh_daemon_*.log / web_*.log
+├─ DshLauncher.lnk          double-click to start the tray
+├─ DshLauncherDaemon.lnk    double-click to start the daemon
+├─ Install.exe              run again = repair / reinstall
+└─ uninstall.exe            uninstall
+```
+
+There is **no** `scripts\` (the scripts are embedded in the installer and run from
+a temp folder, then deleted), **no** `data\`, and **no** `_backup\` — all user
+data lives in the data directory below.
+
+### Where user data lives
+
+`%APPDATA%\DshLauncher\` (**not** in the install root):
+
+| File | What it is |
+|---|---|
+| `DshLauncherDaemon_Config.ps1` | daemon runtime config (port, `NODE_EXE`, `DSH_HOME`, other machine-specific paths) |
+| `DshLauncher.json` | tray config: `daemonExe` (relative to the install root), `webPort`, `openMode`, `edgeAppId` |
+| `defaults.json` | machine-specific suggested values for the config window's "restore defaults" |
+| `install.json` | install record: `installRoot` / `version` / `components` / `installedAt` |
+| `_backup\` | backups taken before a full config reset |
+
+The data directory does not follow the install folder, so **it survives an
+uninstall by default** — the uninstaller's stage 3 asks whether to delete it
+(see "Uninstall" below).
+
+## Entry points: the installer, the uninstaller, and the source-tree scripts
+
+A release install has exactly two entry points: `Install.exe` and `uninstall.exe`.
+
+The four `.cmd` files in the source tree now live under `scripts\`. They are thin
+wrappers for development / local verification (pure ASCII, because a batch file is
+parsed with the console code page); the real logic is the `.ps1` next to them:
 
 | Script | When to use it | Will it touch `DshLauncherDaemon_Config.ps1`? |
 |---|---|---|
-| **`Install.cmd`** | New machine, new user, or just to verify everything is in order | **No** (it only creates the file from the template if it is missing) |
-| **`Initialization.cmd`** | You moved or renamed the installation folder | **No** |
-| **`uninstall.cmd`** | Three-stage teardown, each stage asks (defaults to "no") | Stage 3 deletes it |
-| **`Fixed.cmd`** | Repair corrupt data; the only script that can fully overwrite the config | **Yes** (and it backs up first) |
+| **`scripts\Install.cmd`** | New machine, new user, or just to verify everything is in order (the same step the installer runs) | **No** (it only creates the file from the template if it is missing) |
+| **`scripts\Initialization.cmd`** | You moved or renamed the installation folder (release installs self-heal instead, so this is rarely needed) | **No** |
+| **`scripts\uninstall.cmd`** | Uninstalling from the source tree; use `uninstall.exe` for a release install | Stage 3 deletes it |
+| **`scripts\Fixed.cmd`** | Repair corrupt data; the only script that can fully overwrite the config | **Yes** (and it backs up first) |
 
 Changing the daemon config happens **only** by editing
 `DshLauncherDaemon_Config.ps1` directly or through the ConfigHost window.
-`Install.cmd` and `Initialization.cmd` never silently overwrite it.
+`Install` and `Initialization` never silently overwrite it.
+
+> `uninstall.exe` embeds `scripts\Uninstall.ps1` + `_Common.ps1` byte for byte, so
+> there is exactly one implementation of the uninstall logic — the scripts in the
+> repository and the shipped uninstaller cannot drift apart.
 
 ## Launch mode: browser vs Edge PWA
 
@@ -95,9 +152,9 @@ The tray menu item comes in two flavours, controlled by the config window's
 | `打开网页应用 (3080)` | Open the installed Edge PWA in its own window (`msedge --app-id=<id>` — no address bar, looks like a desktop app) |
 
 Switching is **immediate — there is no save button** — because the value lives
-in `DshLauncher\DshLauncher.json`, not in the `.ps1` config. The tray re-reads
-that file on every right-click, so the menu text updates without restarting
-the tray.
+in `%APPDATA%\DshLauncher\DshLauncher.json`, not in the `.ps1` config. The tray
+re-reads that file on every right-click, so the menu text updates without
+restarting the tray.
 
 When you pick the Edge PWA option, the config window reads Edge's session
 store (**read-only**, shared-lock access; it never touches cookies, history,
@@ -164,13 +221,16 @@ dsh plugin --profile web add github:Anicomig/dsh-get-token-url
 > records the dependency, so the next dependency re-resolution installs the wrong
 > directory. See [`plugins/README.md`](plugins/README.md).)
 
-A local copy works too:
+A local copy works too: if you ticked the "DSH plugin" component during
+installation, the plugin files are at `<install root>\plugins\dsh-get-token-url\`:
 
 ```bash
-dsh plugin --profile web add "<unzipped-dir>/plugins/dsh-get-token-url"
+dsh plugin --profile web add "<install root>/plugins/dsh-get-token-url"
 ```
 
 Or in the GUI: **Plugins → Add plugin → pick a local directory**.
+(If you did not tick that component there is no `plugins\` in the install root —
+use the one-line github spec above instead.)
 
 ### Installing and building from source
 
@@ -189,7 +249,8 @@ entry point.
 
 `plugins/dsh-get-token-url/` in this repository is a **git submodule**. Clone this
 repository with `git clone --recurse-submodules`, or that directory stays empty
-(the release archive still ships the plugin files).
+(`build\Build-Release.ps1` skips the plugin with a WARN when the submodule is not
+initialised, and the installer still builds).
 
 > Known limitation: `$DSH_HOME/local-bridge.secret` is global, so with several
 > instances running only the last one to start answers on the bridge; the others
@@ -197,8 +258,8 @@ repository with `git clone --recurse-submodules`, or that directory stays empty
 
 ## Configuration window
 
-`ConfigHost\DshConfigHost.exe` is a dark single-window editor over
-`DshLauncherDaemon_Config.ps1`, grouped into five sections:
+`confighost\DshConfigHost.exe` is a dark single-window editor over
+`%APPDATA%\DshLauncher\DshLauncherDaemon_Config.ps1`, grouped into five sections:
 
 - **Run parameters** — port, host, profile, extra `dsh` args, launch mode
 - **Paths** — `node.exe`, `dsh` CLI, DSH home directory, workspace root
@@ -217,105 +278,167 @@ Full manual: [`docs/config-host.md`](docs/config-host.md) (Chinese).
 
 Two independent switches in the config window:
 
-- **Background daemon** — copies `autostart\LaunchDshLauncherDaemon.lnk` into
+- **Background daemon** — copies `launcher\LaunchDshLauncherDaemon.lnk` into
   `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`. That shortcut
-  points at `autostart\LaunchDshLauncherDaemon.vbs`, which launches
-  `DshLauncherDaemon.exe` silently: no window, no console, no dialog on
+  points at `launcher\LaunchDshLauncherDaemon.vbs`, which launches
+  `daemon\DshLauncherDaemon.exe` silently: no window, no console, no dialog on
   success *or* failure.
-- **Tray program** — copies `autostart\LaunchDshLauncher.lnk` (pointing
-  directly at `DshLauncher.exe`) into the same Startup folder.
+- **Tray program** — copies `launcher\LaunchDshLauncher.lnk` (pointing
+  directly at `launcher\DshLauncher.exe`) into the same Startup folder.
 
 Turning a switch off deletes the file, then re-reads the folder state.
-`Initialization.cmd` only overwrites Startup-folder copies **if they already
+Install / initialisation only overwrites Startup-folder copies **if they already
 exist** — it never adds a startup item you didn't already have.
 
 ## Uninstall
 
-Double-click `uninstall.cmd`. Three stages, each asks, all default to "no":
+Run **`uninstall.exe`** from the install root (or uninstall from
+*Settings → Apps* / *Programs and Features*). It opens a **console window**
+(not a GUI wizard) with three stages, each asks, all default to "no".
+
+**It asks the running programs to quit; you do not have to close them first.**
+The tray and the daemon each listen on a named event
+(`Local\DshLauncher.<component>.Exit.<install-root hash>`); setting it makes them
+exit on their own, with their logs written out properly instead of being killed.
+Only if 10 seconds pass without a response does it fall back to
+`Stop-Process -Force` (`-NoKillRunning` turns the fallback off). **`node.exe` is
+never touched** — starting and stopping dsh web is a tray-menu decision, not the
+uninstaller's.
 
 1. **Install data** (written outside the folder): the WebView2 cache in
    `%LOCALAPPDATA%\DshConfigHost\` (regenerable, contains no configuration),
-   the two Startup-folder `.lnk` files, and any leftover
+   the two Startup-folder `.lnk` files, **the Start Menu and desktop shortcuts
+   whose target lies inside this install root** (matched by `TargetPath`; foreign
+   icons in the same group are left alone), the *Programs and Features* entry that
+   points at this install root, and any leftover
    `HKCU\Software\Classes\dshlauncher` key from a much older version.
-2. **Installation folder** contents: clears this folder but **keeps
-   `_backup\`**; requires typing a confirmation word.
-3. **User data**: the `log\` directory and `DshLauncherDaemon_Config.ps1`
-   (auto-skipped if stage 2 already deleted the folder).
+2. **Installation folder** contents: clears this folder; requires typing a
+   confirmation word. Once empty, **the install root itself is removed too**, so
+   no hollow shell is left behind.
+3. **User data**: the whole `%APPDATA%\DshLauncher\` directory (config, tray
+   JSON, defaults, install.json, `_backup\`). **This stage is optional** — answer
+   "no" and it stays exactly as it is, ready for the next install.
+
+**If dsh web is still running, `log\` survives this pass.** The daemon launches
+node with `-RedirectStandardOutput` into `<install root>\log\web_*.log`, so node
+inherits the file handle and keeps it after the daemon exits. The uninstaller does
+not kill node for you, so it tells you plainly: click "关闭 dsh web" in the tray
+menu, then run the uninstaller once more.
+
+The uninstaller copies itself to a temp folder before doing anything (otherwise it
+could not delete itself while running) and cleans that temp folder up afterwards.
 
 ## Source layout
 
 ```
-DshLauncherDaemon.ps1          daemon source (EXE built from it via PS2EXE)
-DshLauncher\                   tray program source + build.cmd
-ConfigHost\                    config window source + wwwroot + default-config.ps1 template
-plugins\                       DSH plugins shipped with this project
-  dsh-get-token-url\           Get Token URL: hands the tray an authenticated URL (standalone repo, submodule)
-autostart\                     silent-launch VBS (.lnk files generated by Install, not committed)
-assets\                        tray icons
-scripts\                       implementations of Install / Initialization / uninstall / Fixed
-docs\                          user documentation
-tools\                         headless page-logic tests (Node, no deps)
+src\launcher\     tray C# (Program.cs, Tray\, Properties\, DshLauncher.csproj, build.cmd, tests\)
+src\confighost\   config window C# (*.cs, ConfigHost.csproj, wwwroot\, default-config.ps1, tests\, build.cmd)
+src\daemon\       daemon source DshLauncherDaemon.ps1 + build.cmd
+src\shared\       PathResolver.cs (C# path resolution shared by the tray and the config window)
+                  ExitSignalName.cs (graceful-exit event name, same algorithm as PowerShell)
+src\tools\        pathprobe\ (path probe) + test-page-logic.mjs (headless page-logic tests)
+src\uninstaller\  the C# carrier for uninstall.exe (.NET 8 single file, embeds two ps1 files)
+scripts\          Install / Fixed / Initialization / Uninstall / Migrate / _Common.ps1
+                  + the four .cmd wrappers + tests\ (Run-Tests.ps1 etc.)
+build\            components.json (component manifest, single source of truth),
+                  Build-Release.ps1, Check-Toolchain.ps1, installer\ (generated .iss + two hand-written fragments)
+plugins\          dsh-get-token-url (git submodule)
+assets\           tray icons (*.ico)
+docs\             user documentation
+dist\             build output (gitignored): dev-install\, release\, installer\Install.exe
+tools\            third-party toolchain (gitignored), e.g. innosetup\
+releases\         local archive of old release zips (gitignored)
 ```
 
 Run the page-logic test suite (16 assertions, no build step):
 
 ```cmd
-node tools\test-page-logic.mjs
+node --test src\tools\test-page-logic.mjs
 ```
 
 ## Rebuilding from source
 
+Each component has its own `build.cmd`; every product lands in
+`dist\dev-install\<component>\` (a dev tree isomorphic to the release layout):
+
 | Artifact | Command | Needs |
 |---|---|---|
-| Tray (`DshLauncher.exe`) | `cd DshLauncher && build.cmd` | nothing extra — uses the in-box `csc.exe` |
-| Config host (`DshConfigHost.exe`) | `ConfigHost\build.cmd` | .NET SDK (tested with 10.0.401) |
-| Daemon (`DshLauncherDaemon.exe`) | PS2EXE-build `DshLauncherDaemon.ps1` (see `README_DSH.md`) | [PS2EXE](https://github.com/MScholtes/PS2EXE), then `icacls … /setintegritylevel Medium` |
+| Tray (`DshLauncher.exe`) | `src\launcher\build.cmd` | nothing extra — uses the in-box `csc.exe`; icons come from `..\..\assets\` |
+| Config host (`DshConfigHost.exe`) | `src\confighost\build.cmd` | .NET SDK (tested with 10.0.401) |
+| Daemon (`DshLauncherDaemon.exe`) | `src\daemon\build.cmd` | the PS2EXE module (`Install-Module ps2exe`); the script runs `icacls … /setintegritylevel Medium` afterwards |
 
-All three prebuilt executables ship in the
-[Releases](https://github.com/Anicomig/dsh-web-win-launcher-daemon/releases)
-zip; the git repository contains source only.
+With the dev tree in place, **one command produces the installer**:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File build\Build-Release.ps1
+```
+
+It assembles the release tree (`dist\release\`) from `build\components.json`,
+generates `build\installer\DshLauncher.iss`, calls `tools\innosetup\ISCC.exe`,
+and writes **`dist\installer\Install.exe`**. The version comes from
+`build\components.json`'s `version` (override temporarily with `-Version`).
+
+Useful switches: `-Out <dir>`, `-Version <v>`, `-SkipPlugins`,
+`-EmitIssOnly` (regenerate the `.iss` only), `-CheckIss` (verify the committed
+`.iss` matches the generator byte for byte). Before building you can run
+`build\Check-Toolchain.ps1`, which checks dotnet / csc / ps2exe / iscc / the
+repository's integrity level / whether `uninstall.exe` is stale.
 
 ## Known Windows pitfalls (and why this project is shaped the way it is)
 
 - **WebView2 Runtime** is the config window's only external dependency;
-  `DshConfigHost.exe` itself is a 60 MB self-contained single-file .NET app,
+  `DshConfigHost.exe` itself is a ~60 MB self-contained single-file .NET app,
   so no .NET Runtime install is required.
 - **`.ps1` files must be UTF-8 with BOM.** Windows PowerShell 5.1 decodes a
   BOM-less file with the system ANSI codepage, turning Chinese comments into
   mojibake and breaking here-string boundaries — with a misleading "missing
   terminator" error pointing at the wrong line. `scripts\README.md` and
-  `docs\config-host.md` record the four pitfalls this project actually got
-  bitten by.
+  `docs\config-host.md` record the pitfalls this project actually got bitten by.
 - **The tray EXE must run at Medium integrity.** If the build process is Low
   integrity, the produced EXE inherits that label and `Shell_NotifyIcon`
   fails **silently** — the process lives, the log is clean, and the icon
-  *never* appears. `DshLauncher\build.cmd` automatically runs
-  `icacls dist\DshLauncher.exe /setintegritylevel Medium`.
+  *never* appears. `src\launcher\build.cmd` automatically runs
+  `icacls dist\dev-install\launcher\DshLauncher.exe /setintegritylevel Medium`.
 - **Tray icons must use the classic DIB format** (16/32/48 DIB + 256 PNG).
   `csc.exe` cannot read a PNG-only small-size icon entry. See
-  `DshLauncher\README.md`, section "三个必须知道的实现约束" (Chinese).
+  `src\launcher\README.md`, section "三个必须知道的实现约束" (Chinese).
 
 ## Diagnostic switches
 
-`ConfigHost\DshConfigHost.exe` accepts non-interactive switches for
+`confighost\DshConfigHost.exe` accepts non-interactive switches for
 reproducible self-checks. None change persistent state
 (`--page-test-write` restores every byte it touched before exiting):
 
 ```cmd
-ConfigHost\DshConfigHost.exe --selftest          :: 33 bridge-method checks
-ConfigHost\DshConfigHost.exe --page-test         :: 76 in-page assertions (no writes)
-ConfigHost\DshConfigHost.exe --page-test-write   :: 76 + 2 real-save round-trips, restored
-ConfigHost\DshConfigHost.exe --print-env         :: dump resolved install root, version, paths
+confighost\DshConfigHost.exe --selftest          :: 41 bridge-method checks
+confighost\DshConfigHost.exe --page-test         :: 76 in-page assertions (no writes)
+confighost\DshConfigHost.exe --page-test-write   :: 76 + real save round-trips + a real daemon restart (daemon must be running)
+confighost\DshConfigHost.exe --print-env         :: dump resolved install root, version, paths
 ```
+
+## Tests
+
+```powershell
+# PowerShell suite (884 assertions, includes a source-tree layout check)
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1
+
+# per component
+dotnet test src\launcher\tests\Tray.Tests.csproj         # 32
+dotnet test src\confighost\tests\ConfigHost.Tests.csproj # 48
+node --test src\tools\test-page-logic.mjs                # 16
+```
+
+`Run-Tests.ps1` accepts `-Filter <name>` to run only the matching test files.
 
 ## Version
 
-Current release: **v0.3.0**
+Current release: **v0.3.0**, from `build\components.json`'s `version` — the single
+source of truth.
 
 | Component | Version | Where to look |
 |---|---|---|
 | Tray `DshLauncher.exe` | 0.3.0.0 | File properties → Details |
-| Daemon `DshLauncherDaemon.exe` | 0.3.0.0 | File properties, or the `Version:` line in its startup log |
+| Daemon `DshLauncherDaemon.exe` | 0.3.0 | File properties, or the `Version:` line in its startup log |
 | Plugin `dsh-get-token-url` | 0.2.0 | Plugin details page, or `package.json` |
 
 The three version independently: the plugin has its own repository and its own

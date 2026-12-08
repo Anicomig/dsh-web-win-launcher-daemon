@@ -9,7 +9,8 @@ DSH Launcher 的配置界面。一个本地窗口，直接读写配置文件、�
 两种都一样：
 
 - **托盘菜单**：右键通知区的托盘图标 → 「配置」
-- **直接双击** `ConfigHost\DshConfigHost.exe`
+- **直接双击** `<安装根>\confighost\DshConfigHost.exe`
+  （dev 树里是 `dist\dev-install\confighost\DshConfigHost.exe`）
 
 不需要浏览器，不需要联网，不需要管理员权限，**也不会弹任何授权框**。
 
@@ -33,7 +34,7 @@ DSH Launcher 的配置界面。一个本地窗口，直接读写配置文件、�
 
 - 带 **?** 的字段有说明，点开看，默认收起。
 - 路径类字段与环境信息里的三个地址，右侧有一个**文件夹图标**：点开该路径**所在的文件夹**
-  （目录开它自己，文件开它的上级目录，例如配置文件会打开到 `DshWebLauncherDaemon\`）。
+  （目录开它自己，文件开它的上级目录，例如配置文件会打开到 `%APPDATA%\DshLauncher\`）。
   只执行 `explorer.exe`，从不执行你填的那个路径；路径不存在时报错而不会创建。
 - 窗口标题栏与滚动条均为深色（标题栏由 DshConfigHost 调 `DwmSetWindowAttribute` 开启，
   需要 Windows 10 1809 及以上；更早版本会保持系统原样，不影响功能）。
@@ -55,7 +56,8 @@ DSH Launcher 的配置界面。一个本地窗口，直接读写配置文件、�
 
 **切换即写盘，不需要点「保存」**，也不参与表单的"未保存"标记。
 
-原因是它**不存在 `DshLauncherDaemon_Config.ps1` 里，而是写进 `DshLauncher\DshLauncher.json`**：
+原因是它**不存在 `DshLauncherDaemon_Config.ps1` 里，而是写进数据目录的
+`DshLauncher.json`**（`%APPDATA%\DshLauncher\DshLauncher.json`）：
 
 - 这一项只影响托盘怎么打开网页，守护进程根本不关心；
 - ps1 的写入是"只替换已存在的行"，字段不在文件里会被**静默跳过** —— 早先把它放 ps1
@@ -87,32 +89,37 @@ DSH Launcher 的配置界面。一个本地窗口，直接读写配置文件、�
 
 ## 配套脚本分工
 
+发行版里只有两个入口：`Install.exe`（装 / 修复 / 重装）与 `uninstall.exe`。
+源码树里则用 `scripts\` 下的四个 `.cmd`：
+
 | 入口 | 什么时候用 | 会不会改 `DshLauncherDaemon_Config.ps1` |
 |---|---|---|
-| **`Install.cmd`** | 新机器 / 新用户 / 想重装并校验数据 | **不会** |
-| **`Initialization.cmd`** | 把安装文件夹移动或改名之后 | **不会** |
-| **`uninstall.cmd`** | 卸载（三段式逐项问，默认全不） | 由你决定 |
-| **`Fixed.cmd`** | 数据被改坏了要修 | **只有它会整体覆盖**（先备份） |
+| **`scripts\Install.cmd`** | 新机器 / 新用户 / 想重装并校验数据 | **不会**（文件不存在时按模板生成一次） |
+| **`scripts\Initialization.cmd`** | 把安装文件夹移动或改名之后（发行版靠托盘自愈，一般用不到） | **不会** |
+| **`scripts\uninstall.cmd`** | 卸载（三段式逐项问，默认全不）；发行版请用 `uninstall.exe` | 由你决定（第 3 段删的是整个数据目录） |
+| **`scripts\Fixed.cmd`** | 数据被改坏了要修 | **只有它会整体覆盖**（先备份） |
 
-### 三个快捷方式各管什么
+### 四个快捷方式各管什么
 
 | 快捷方式 | 位置 | 谁维护 | 用途 |
 |---|---|---|---|
-| `DshLauncher.lnk` | 安装根目录 | `Install.cmd` / `Initialization.cmd`（**始终重建**） | 双击启动托盘。窗口样式=正常 |
-| `LaunchDshLauncherDaemon.lnk` | `autostart\` | 同上（源文件） | 守护进程开机自启的源，经 VBS 静默启动 |
-| `LaunchDshLauncher.lnk` | `autostart\` | 同上（源文件） | 托盘开机自启的源 |
+| `DshLauncher.lnk` | 安装根目录 | `Install.ps1` / `Initialization.ps1`（**始终重建**）+ 托盘启动时自愈 | 双击启动托盘。窗口样式=正常 |
+| `DshLauncherDaemon.lnk` | 安装根目录 | 同上 | 双击启动守护进程。窗口样式=正常 |
+| `LaunchDshLauncherDaemon.lnk` | `launcher\` | 同上（源文件） | 守护进程开机自启的源，经 VBS 静默启动 |
+| `LaunchDshLauncher.lnk` | `launcher\` | 同上（源文件） | 托盘开机自启的源 |
 
-根目录那个**始终存在**，因为它是用户手动启动托盘的入口；`autostart\` 那两个只是源文件，
+安装根那两个**始终存在**，因为它们是用户手动启动的入口；`launcher\` 那两个只是源文件，
 **装不装进启动文件夹由你在配置窗口的「开机启动」里决定**，脚本不会替你加。
-`Initialization.cmd` 只会在启动文件夹**已有同名项**时用新目录的版本覆盖它。
+`Initialization.ps1` 只会在启动文件夹**已有同名项**时用新目录的版本覆盖它。
 
-改配置只有两条路：直接编辑 `DshLauncherDaemon_Config.ps1`，或在 DshConfigHost 窗口里改。
-`Install.cmd` 与 `Initialization.cmd` 都不再碰它 —— 这是和旧版「安装初始化」最大的区别。
+改配置只有两条路：直接编辑数据目录里的 `DshLauncherDaemon_Config.ps1`，或在 DshConfigHost 窗口里改。
+`Install` 与 `Initialization` 都不碰它 —— 这是和旧版「安装初始化」最大的区别。
 
-默认值的唯一来源是 `ConfigHost\default-config.ps1`：`defaults.json`（窗口里的「恢复默认」）
-和 `Fixed.cmd` 的整体重置都从它推导，不再各自维护字段清单。
+默认值的唯一来源是 `src\confighost\default-config.ps1`：`defaults.json`（窗口里的「恢复默认」）
+和 `Fixed.ps1` 的整体重置都从它推导，不再各自维护字段清单。
 
 ---
+
 ## 依赖：Microsoft Edge WebView2 Runtime
 
 配置窗口的界面部分需要 WebView2 Runtime。
@@ -122,17 +129,19 @@ DSH Launcher 的配置界面。一个本地窗口，直接读写配置文件、�
   <https://developer.microsoft.com/microsoft-edge/webview2/>
 
 > DshConfigHost 本身是**自包含**的（.NET 运行时已打进 exe），所以只有 WebView2 Runtime 这一项外部依赖。
-> 代价是 `DshConfigHost.exe` 约 59 MB。
+> 代价是 `DshConfigHost.exe` 约 60 MB。
 
 ---
 
 ## `defaults.json` 与「恢复默认」
 
-`ConfigHost\defaults.json` 存的是**这台机器上**的建议默认值（node 路径、DSH 主目录、工作目录等），
-由「Install.cmd」生成。
+`%APPDATA%\DshLauncher\defaults.json` 存的是**这台机器上**的建议默认值
+（node 路径、DSH 主目录、工作目录等），由 `Install.ps1` 从 `default-config.ps1` 推导生成。
+dev 树里它在 `dist\dev-install\data\defaults.json`。
 
 - 点「恢复默认」只是把这些值填进表单，**不会立刻写文件** —— 你确认后仍需点「保存」。
-- 如果这个文件缺失或损坏，「恢复默认」会提示你去运行「Install.cmd」，并且**不会改动任何字段**。
+- 如果这个文件缺失或损坏，「恢复默认」会提示你去运行安装器（或 `scripts\Install.cmd`），
+  并且**不会改动任何字段**。
 - 这个文件含机器绝对路径，所以**不参与同步**，每台机器自己生成。
 
 ---
@@ -145,9 +154,9 @@ DSH Launcher 的配置界面。一个本地窗口，直接读写配置文件、�
 %APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup
 ```
 
-源文件在项目里的 `autostart\` 下，两个确切的名字：
+源文件在 `<安装根>\launcher\` 下，两个确切的名字：
 
-- `LaunchDshLauncherDaemon.lnk` —— 后台守护进程
+- `LaunchDshLauncherDaemon.lnk` —— 后台守护进程（指向同目录的 `.vbs`，静默启动）
 - `LaunchDshLauncher.lnk` —— 托盘程序
 
 状态判定是**逐字节比对**：目标与源一致算"已启用"；不存在算"未启用"；存在但不一致算"异常"并提示你检查（不猜测、不擅自覆盖）。
@@ -158,29 +167,32 @@ DSH Launcher 的配置界面。一个本地窗口，直接读写配置文件、�
 
 ## 重新编译 DshConfigHost
 
-改了 `ConfigHost\src\` 或 `ConfigHost\wwwroot\` 之后，双击 **`ConfigHost\build.cmd`**（生成 `ConfigHost\DshConfigHost.exe`）。
+改了 `src\confighost\` 下的 C# 之后，双击 **`src\confighost\build.cmd`**
+（生成 `dist\dev-install\confighost\DshConfigHost.exe`）。只改 `wwwroot\` 下的页面不需要重编。
 
 它做的事：
 
-1. 清掉 `ConfigHost\` 里框架依赖时代的残留
-2. `dotnet publish` 成自包含单文件
-3. 把 exe 和必需的原生 DLL 复制回 `ConfigHost\`
+1. 清掉 `src\confighost\` 里框架依赖时代的残留
+2. `dotnet publish` 成自包含单文件（版本号取自 `build\components.json`）
+3. 把 exe 和必需的 6 个原生 DLL 复制进 dev 树，并校验 `wwwroot\index.html` 与
+   `default-config.ps1` 也到位
 
-需要 .NET SDK（写这份文档时是 10.0.401）。页面资产在 `ConfigHost\wwwroot\`，
+需要 .NET SDK（写这份文档时是 10.0.401）。页面资产在 `src\confighost\wwwroot\`，
 它就是发布源，所以脚本不会去拷贝它。
 
-### 内置的三个诊断开关
+### 内置的诊断开关
 
 都不改变正常使用行为，排查问题比读日志快：
 
 ```powershell
-ConfigHost\DshConfigHost.exe --print-env          # 打印它认出来的安装根、配置路径、版本
-ConfigHost\DshConfigHost.exe --selftest           # 33 条无界面自检（桥方法、入参安全、只读性）
-ConfigHost\DshConfigHost.exe --page-test          # 44 条真实页面断言（不写文件）
-ConfigHost\DshConfigHost.exe --page-test-write    # 60 条，额外做真实保存回路，结束后逐字节还原
+confighost\DshConfigHost.exe --print-env          # 打印它认出来的安装根、配置路径、版本
+confighost\DshConfigHost.exe --selftest           # 41 条无界面自检（桥方法、入参安全、只读性）
+confighost\DshConfigHost.exe --page-test          # 76 条真实页面断言（不写文件）
+confighost\DshConfigHost.exe --page-test-write    # 76 条 + 真实保存回路 + 真实重启守护进程，结束后还原
 ```
 
-后两个退出码 0 表示全通过。
+后两个退出码 0 表示全通过。`--page-test-write` 的重启阶段需要 **daemon 在跑**，
+否则会报「重启前守护进程在跑」失败 —— 那是环境问题，不是回归。
 
 ---
 
@@ -190,21 +202,22 @@ ConfigHost\DshConfigHost.exe --page-test-write    # 60 条，额外做真实保�
 |---|---|
 | 双击 exe 没反应 | 看是否弹了"界面初始化失败"——多半是缺 WebView2 Runtime |
 | 提示"配置窗口已经打开" | 已经有一个窗口了，去任务栏/通知区找 |
-| 托盘点「配置」提示找不到 exe | 没编译过。双击 `ConfigHost\build.cmd` |
-| 提示"找不到安装目录" | exe 被从 `ConfigHost\` 里挪走了。它必须待在 `<安装根>\ConfigHost\`，DshConfigHost 靠自身位置反推安装根 |
+| 托盘点「配置」没有这一项 | 没装 confighost 组件（该项在组件缺失时隐藏）。重跑 `Install.exe` 补装 |
+| 提示"找不到安装目录" | exe 被从 `confighost\` 里挪走了。它必须待在 `<安装根>\confighost\`，DshConfigHost 靠自身位置反推安装根 |
 | 保存后行为没变 | 配置只在守护进程启动时读一次。点「保存并重启」 |
 | 路径显示"不存在"但你觉得应该在 | 看右侧括号里 DshConfigHost 解析出的绝对路径 —— 相对路径是相对守护进程的工作目录解析的 |
 | 想彻底重来 | 删掉 `%LOCALAPPDATA%\DshConfigHost\`（界面缓存），再重新打开 |
 
 ---
 
-配置窗口**不写注册表、不注册协议**，所以卸载主要就是删东西本身。
-双击 **`uninstall.cmd`**，它会分三段逐个问你，默认全是「不」：
+配置窗口**不写 HKLM、不注册协议**，所以卸载主要就是删东西本身。
+运行安装根里的 **`uninstall.exe`**（或从「设置 → 应用 / 程序和功能」卸载），
+它会分三段逐个问你，默认全是「不」：
 
 | 段 | 问什么 | 包含 |
 |---|---|---|
-| 1 | 清理**安装数据**（写到安装目录之外的） | `%LOCALAPPDATA%\DshConfigHost`（WebView2 缓存，可再生）、启动文件夹里那两个自启 `.lnk`、老版本遗留的 `HKCU\Software\Classes\dshlauncher` |
-| 2 | 删除**安装目录**内容 | 清空本文件夹，**保留 `_backup\`**；需要额外输入确认词 |
-| 3 | 清理**用户数据** | `log\`、`DshLauncherDaemon_Config.ps1`；若第 2 段已删目录则自动跳过 |
+| 1 | 清理**安装数据**（写到安装目录之外的） | `%LOCALAPPDATA%\DshConfigHost`（WebView2 缓存，可再生）、启动文件夹里那两个自启 `.lnk`、「程序和功能」里指向本次安装根的记录、老版本遗留的 `HKCU\Software\Classes\dshlauncher` |
+| 2 | 删除**安装目录**内容 | 清空本文件夹；需要额外输入确认词 |
+| 3 | 清理**用户数据** | 整个 `%APPDATA%\DshLauncher\`（配置、托盘 JSON、defaults、install.json、`_backup\`）；若第 2 段已删目录则自动跳过。**可选**：答「否」就原样保留 |
 
 第 1 段里的 WebView2 缓存删掉没有任何损失：下次打开配置窗口会自动重建。

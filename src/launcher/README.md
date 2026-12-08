@@ -1,15 +1,18 @@
-# DshLauncher
+# DshLauncher —— 托盘程序
 
 `DshWebLauncherDaemon` 的托盘工具：无窗口常驻，右键菜单控制守护进程。
+源码在 `src\launcher\`，编译产物落在 `dist\dev-install\launcher\DshLauncher.exe`
+（发行版是 `<安装根>\launcher\DshLauncher.exe`）。
 
 ## 怎么启动它
 
-双击**安装根目录**的 `DshLauncher.lnk`（也可以直接双击 `DshLauncher.exe`）。
+双击**安装根目录**的 `DshLauncher.lnk`（也可以直接双击 `launcher\DshLauncher.exe`）。
 
-那个快捷方式由 `Install.cmd` / `Initialization.cmd` / `Fixed.cmd` 维护，**始终存在**且
-指向当前目录里的托盘 EXE（`WindowStyle = 1`，正常窗口）——
-文件夹被移动或复制后跑一次 `Initialization.cmd` 就会重新指向新位置。
-它和 `autostart\` 里那两个自启源文件不是一回事（那两个是 `WindowStyle = 7` + VBS 静默）。
+那个快捷方式由 `Install.ps1` / `Initialization.ps1` / `Fixed.ps1` 维护，**始终存在**且
+指向当前目录里的托盘 EXE（`WindowStyle = 1`，正常窗口）。文件夹被移动或复制后
+**不需要跑任何脚本**：托盘每次启动都会 `ShortcutSelfHeal.EnsureAll` 校验并重建
+4 个 `.lnk`（安装根 2 个 + `launcher\` 下 2 个自启源）。
+`launcher\` 里那两个自启源是 `WindowStyle = 7` + VBS 静默，和给用户双击的那个不是一回事。
 
 ## 功能（已实现）
 
@@ -20,14 +23,14 @@
 | 菜单项 | 行为 |
 |---|---|
 | 打开网页 (3080) / **打开网页应用 (3080)** | 两种标签，由 `DshLauncher.json` 的 `openMode` 决定：默认浏览器打开 URL，或 `msedge --app-id=<id>` 开 Edge 网页应用独立窗口 |
-| **启动后台 Daemon** / **关闭后台 Daemon** | **同一项的两种标签**。未运行→启动 `DshLauncherDaemon.exe`（**不弹 UAC**）；运行中→结束该进程 |
+| **启动后台 Daemon** / **关闭后台 Daemon** | **同一项的两种标签**。未运行→启动 `daemon\DshLauncherDaemon.exe`（**不弹 UAC**）；运行中→结束该进程。组件没装时气泡提示「未安装守护进程组件（daemon）」而不是反复重试 |
 | **启动 dsh web** / **重启 dsh web** / **关闭 dsh web** | **同一项的三种标签**。<br>· **daemon 运行中** → 「重启 dsh web」：杀掉 node 一次，daemon 会在约 15 秒内拉回来<br>· **无 daemon、web 在跑** → 「关闭 dsh web」：杀掉 node 一次，没人再拉起<br>· **两者都没跑** → 「启动 dsh web」：托盘**直接拉起 node**（`node "<bin.js>" web --host <host> --port <port> [--no-open]`，cwd 与 `DSH_HOME` 均与 daemon 一致） |
-| 打开 log | 用资源管理器打开 daemon 所在目录的 `log\` |
-| 配置 | 启动 `ConfigHost\DshConfigHost.exe`（配置窗口）。它读写 `DshLauncherDaemon_Config.ps1`、分别管理两项开机自启（`autostart\` 下的 `.lnk` ↔ 启动文件夹）、校验路径、重启守护进程。**不需要浏览器、不注册协议、不弹授权框** |
+| 打开 log | 用资源管理器打开 `<安装根>\log\` |
+| 配置 | 启动 `..\confighost\DshConfigHost.exe`（配置窗口）。它读写数据目录里的 `DshLauncherDaemon_Config.ps1`、分别管理两项开机自启（`launcher\` 下的 `.lnk` ↔ 启动文件夹）、校验路径、重启守护进程。**不需要浏览器、不注册协议、不弹授权框**。组件没装时该项**隐藏**（不是置灰） |
 | ───────── | 分隔线 |
-| 退出 Daemon 及 Launcher | 结束 daemon 再退出托盘，**dsh web 继续运行** |
-| 关闭 dsh web，Daemon 及 Launcher | 杀 node + 结束 daemon + 退出托盘（**彻底停止**） |
-| 仅退出 Launcher | 只退出托盘 |
+| 退出 Daemon 及 Launcher | 请 daemon 自行退出（礼貌退出）再退出托盘，**dsh web 继续运行** |
+| 关闭 dsh web，Daemon 及 Launcher | **先**请 daemon 退出，**再**杀 node，最后退出托盘（**彻底停止**） |
+| 仅退出 Launcher | 只退出托盘（不动 daemon，也不动 node） |
 
 **动态刷新**（每次右键都会执行）：
 
@@ -42,9 +45,8 @@
 > **配置入口的历史**：早先版本用默认浏览器打开 `ConfigTools\index.html`，靠同目录的
 > `paths.js` 传路径、靠 `dshlauncher://` 协议回写配置 —— 需要浏览器授权，且换机器就失效。
 > 该方案已废弃，`ConfigTools\` 与协议注册都已从项目中移除。现在托盘只是
-> `Process.Start` 一下 `ConfigHost\DshConfigHost.exe`；找不到它时气泡会提示先运行
-> `ConfigHost\build.cmd`。老用户机器上残留的 `HKCU\Software\Classes\dshlauncher`
-> 可以由 `uninstall.cmd` 的第 1 段清掉。
+> `Process.Start` 一下 `<安装根>\confighost\DshConfigHost.exe`。老用户机器上残留的
+> `HKCU\Software\Classes\dshlauncher` 可以由 `uninstall.exe` 的第 1 段清掉。
 
 ### 菜单的外观与弹出位置
 
@@ -63,20 +65,31 @@
 
 ### 配置文件 `DshLauncher.json`
 
-位置：`DshWebLauncherDaemon\DshLauncher\DshLauncher.json`
+位置：**数据目录**，即 `%APPDATA%\DshLauncher\DshLauncher.json`
+（dev 树是 `dist\dev-install\data\DshLauncher.json`）。
 
 ```json
 {
-  "daemonExe": "<install-root>\\DshLauncherDaemon.exe",
+  "daemonExe": "daemon\\DshLauncherDaemon.exe",
   "webPort": 3080,
   "openMode": "browser",
   "edgeAppId": ""
 }
 ```
 
+- `daemonExe` 是**相对安装根**的相对路径（R2），这样安装根整体搬动也不会失效。
+  加载器同时容忍 0.3.0 遗留的**绝对路径**写法。
 - 路径按 Windows 习惯书写，JSON 要求反斜杠转义为 `\\`；
   **加载器也容忍手改成的单反斜杠**，两种写法都能用
-- `log` 目录 = `daemonExe` 所在目录 + `\log`，无需单独配置
+- `log` 目录 = `<安装根>\log`（来自共享的 `PathResolver`，不需要单独配置）
+
+**查找顺序**（第一个存在的生效）：
+
+1. `<数据目录>\DshLauncher.json` ← 正常位置
+2. `<安装根>\launcher\DshLauncher.json`（从没初始化过的 dev 树）
+3. `<exe 所在目录>\DshLauncher.json`（旧布局回退）
+
+全部找不到时会用合理默认值（daemon 路径按安装根推算、端口 3080），并把原因写进菜单顶部的告警项。
 
 #### `openMode` / `edgeAppId`（打开方式）
 
@@ -95,35 +108,35 @@
 
 **端口自动同步**：
 
-- 启动托盘时，读取 `daemonExe` 同目录下的 `DshLauncherDaemon_Config.ps1`，
+- 启动托盘时，读取数据目录里的 `DshLauncherDaemon_Config.ps1`，
   用正则取出 `$CONFIG_PORT`，写回 JSON
 - 点击「启动后台 Daemon」时**再同步一次**
 - 因此改 `Config.ps1` 的端口后无需手动改 JSON，托盘会自动跟上
 
-**查找顺序**（第一个存在的生效）：
-
-1. `<exe 所在目录>\DshLauncher.json`（即 `dist\`）
-2. `<上一层>\DshLauncher.json`（即 `DshLauncher\`）← 实际位置
-3. `<再上一层>\DshLauncher.json`
-
-全部找不到时会用合理默认值（daemon 路径按 exe 位置推算、端口 3080），并把原因写进菜单顶部的告警项。
-
 ## 编译
 
 ```cmd
-cd DshLauncher
-build.cmd
+src\launcher\build.cmd
 ```
 
-产物：`dist\DshLauncher.exe`（PE 子系统 2，无控制台窗口）。
-`build.cmd` 会在编译后自动执行 `icacls /setintegritylevel Medium`（见下文第 3 条）。
+（也可以 `cd src\launcher` 后 `build.cmd`；支持 `-Out <目录>` 覆盖输出位置。）
+
+产物：`dist\dev-install\launcher\DshLauncher.exe`（PE 子系统 2，无控制台窗口），
+并把 `LaunchDshLauncherDaemon.vbs` 一并复制过去。
+`build.cmd` 会在编译后自动执行 `icacls … /setintegritylevel Medium`（见下文第 3 条）。
 
 编译只用系统自带的 `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`，
-**不需要 NuGet、不需要 dotnet SDK**。
+**不需要 NuGet、不需要 dotnet SDK**。图标从 `..\..\assets\` 取。
+
+版本号在 `build.cmd` 的 `set VERSION=` 一行；`build\Build-Release.ps1` 会按
+`build\components.json` 生成一份替换过版本号的副本到 `dist\release-meta\tray-build.cmd`
+（发行树的 exe 由它编译，保证文件属性里的版本与清单一致）。
 
 ## 运行
 
-双击 `dist\DshLauncher.exe`，通知区出现图标，右键即可看到菜单。
+双击 `dist\dev-install\launcher\DshLauncher.exe`，通知区出现图标，右键即可看到菜单。
+dev 树是完整的安装根（`dist\dev-install\`），所以它会自己找到同级的
+`daemon\` / `confighost\` / `log\`，数据落在 `dist\dev-install\data\`。
 
 ## 文件职责
 
@@ -131,16 +144,22 @@ build.cmd
 |------|------|--------|
 | `Program.cs` | 进程入口，`ApplicationContext` 宿主，退出分发 | 图标、菜单 |
 | `Tray\NotifyIconHost.cs` | `NotifyIcon` 实例与生命周期（可见性、Dispose）、事件路由 | 具体菜单项 |
+| `Tray\ExitSignal.cs` | 监听命名事件 `Local\DshLauncher.Tray.Exit.<hash>`，收到后**回 UI 线程**退出消息循环 | 谁发信号 |
 | `Tray\ContextMenuBuilder.cs` | `ContextMenuStrip`、全部菜单项、每次打开时的动态刷新与标签切换 | 图标、配置解析、具体动作 |
 | `Tray\DarkMenuRenderer.cs` | 暗色主题（`ToolStripProfessionalRenderer` + 暗色 `ProfessionalColorTable`） | 菜单结构 |
-| `Tray\TrayConfig.cs` | 读写 `DshLauncher.json`（含 `openMode`/`edgeAppId`）、解析 `DshLauncherDaemon_Config.ps1` 的端口 | UI |
-| `Tray\DaemonController.cs` | daemon 启停与状态、dsh web 的启/停/重启（按 `webPort` 收窄，见下文）、开网页（按 `openMode` 二选一）、打开 log | UI、配置解析 |
+| `Tray\TrayConfig.cs` | 经共享 `PathResolver` 解析全部路径；读写 `DshLauncher.json`（含 `openMode`/`edgeAppId`）、解析 `DshLauncherDaemon_Config.ps1` 的端口 | UI |
+| `Tray\DaemonController.cs` | daemon 启停与状态（**停 = 先发退出信号，5 秒不响应才 Kill**）、dsh web 的启/停/重启（按 `webPort` 收窄，见下文）、开网页（按 `openMode` 二选一）、打开 log | UI、配置解析 |
 | `Tray\DshWebLauncher.cs` | 无 daemon 时托盘**直接**拉起 `node … web --host --port`，cwd 与 `DSH_HOME` 与 daemon 一致 | daemon 生命周期 |
-| `Tray\ConfigPageLauncher.cs` | 启动 `ConfigHost\DshConfigHost.exe`；找不到时给出可操作的提示 | 配置读写本身 |
+| `Tray\DshWebScope.cs` / `Tray\TcpListenerProbe.cs` | 判定「哪个 node 才是我们端口上的 dsh web」 | 启停动作本身 |
+| `Tray\ShortcutSelfHeal.cs` | 启动时校验并重建 4 个 `.lnk`（目标文件不存在则跳过） | 菜单、配置 |
+| `Tray\ConfigPageLauncher.cs` | 启动 `..\confighost\DshConfigHost.exe`；组件缺失时返回「未安装配置窗口组件（confighost）」 | 配置读写本身 |
+| `Tray\BridgeClient.cs` | 向 DSH 进程内的 `dsh-get-token-url` 插件要带 token 的地址 | 网页打开方式 |
+| `Tray\WebTokenReader.cs` | 插件不可用时，从 daemon 捕获的 `web_*.log` 里正则提取 token | 桥接协议 |
 | `Properties\Resources.Designer.cs` | 从嵌入资源读图标（明暗两套） | 其他 |
 | `Properties\Resources.resx` | 资源清单（IDE 用；csc 构建不依赖它） | 运行时逻辑 |
-| `DshLauncher.json` | daemon 路径 + 网页端口 | 运行时逻辑 |
-| `build.cmd` | 一键编译 + 修复完整性标签 | — |
+| `..\shared\PathResolver.cs` | 与配置窗口共用的路径规则实现（命名空间 `LauncherPaths`） | 托盘逻辑 |
+| `build.cmd` | 一键编译 + 修复完整性标签 + 暂存 VBS | — |
+| `tests\Tray.Tests.csproj` | xUnit：16 路径 + 8 TrayConfig + 5 ShortcutSelfHeal + 3 组件存在性 = 32 条 | — |
 
 ## 三个必须知道的实现约束
 
@@ -192,18 +211,14 @@ error CS1567: 生成 Win32 资源时出错: 读取图标失败 -- 参数无效
 **修复**（`build.cmd` 已内置这一步）：
 
 ```cmd
-icacls "%ROOT%\dist\DshLauncher.exe" /setintegritylevel Medium
+icacls "%OUT%\DshLauncher.exe" /setintegritylevel Medium
 ```
 
-**排查这个问题的工具**：`_traytest\NicProbe2.exe`
-它直接调用底层 `Shell_NotifyIcon` 并记录返回值、错误码、进程完整性级别。
-判据：
-
-- `integrity = 0x2000 (Medium)` + `NIM_ADD=True` → 正常
-- `integrity = 0x1000 (Low)`  + `NIM_ADD=False err=5` → 就是这个坑
+**排查判据**：进程完整性级别 = `0x2000 (Medium)` 且 `NIM_ADD=True` 才算正常；
+`0x1000 (Low)` + `NIM_ADD=False err=5` 就是踩了这个坑。
 
 > 注意：`whoami /groups` 可能显示 `Medium Mandatory Level`，但**实际进程可能是 Low**。
-> 不要相信 `whoami`，要用 `NicProbe2.exe` 读令牌里的完整性 RID。
+> 不要相信 `whoami`，要读令牌里的完整性 RID。
 
 ## 源码文件必须是 UTF-8 with BOM
 
@@ -211,7 +226,7 @@ PowerShell 5.1 与部分工具链按 ANSI 读取无 BOM 的文本文件。中文
 任何工具改写这些文件后，请重新写入 BOM：
 
 ```powershell
-$p = ".\DshLauncher\Tray\ContextMenuBuilder.cs"
+$p = "src\launcher\Tray\ContextMenuBuilder.cs"
 [System.IO.File]::WriteAllText($p, [System.IO.File]::ReadAllText($p, [System.Text.Encoding]::UTF8),
     (New-Object System.Text.UTF8Encoding $true))
 ```
@@ -219,14 +234,15 @@ $p = ".\DshLauncher\Tray\ContextMenuBuilder.cs"
 ## 已验证
 
 - `build.cmd` 编译成功，无警告无错误
-- `dist\DshLauncher.exe` = 100,864 字节，PE 子系统 = 2（无控制台窗口）
-- 图标从 `..\assets\` 读取并成功嵌入（`build.cmd` 有 pre-flight 检查，缺文件会直接
+- `dist\dev-install\launcher\DshLauncher.exe` 约 119 KB，PE 子系统 = 2（无控制台窗口）
+- 图标从 `..\..\assets\` 读取并成功嵌入（`build.cmd` 有 pre-flight 检查，缺文件会直接
   报错退出，不会产出一个没图标的 exe）
 - 通知区图标可见，深/浅任务栏两套都能正确取到
 - 右键菜单各项**都是真实功能**（不再是早期的 MessageBox 占位）
 - 「仅退出 Launcher」只退托盘、不影响 daemon 与 dsh web
 - 守护进程重启**不牵连** dsh web：实测重启后 3080 上的 node PID 全程未变
 - 「重启 / 关闭 dsh web」只命中配置端口上的实例（见下一节）
+- `dotnet test src\launcher\tests\Tray.Tests.csproj` → 32 条通过
 
 ## 早期占位实现的历史
 
@@ -251,6 +267,6 @@ $p = ".\DshLauncher\Tray\ContextMenuBuilder.cs"
 > 为什么不用 `IPGlobalProperties`：`GetActiveTcpListeners()` 不返回 PID。
 
 验证方式：把 `DaemonController` / `TrayConfig` / `DshWebLauncher` / `DshWebScope` /
-`TcpListenerProbe` 连同探针一起用 `csc.exe` 编到 `dist\` 下运行，读真实
+`TcpListenerProbe` 连同探针一起用 `csc.exe` 编到临时目录下运行，读真实
 `DshLauncher.json`（webPort=3080），反射调用 `FindDshWebProcessIds()`，
-确认返回 `[22140]`（3080 那个）且不含 `22784`（手动跑在 3300 的那个）。
+确认只返回 3080 那个 PID、不含手动跑在其它端口的实例。

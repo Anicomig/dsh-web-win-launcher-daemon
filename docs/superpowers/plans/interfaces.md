@@ -2543,3 +2543,82 @@ function Request-GracefulExit {
 **新增断言**：`UninstallGraceful.Tests.ps1` **14 条**（静态 5 + 归属行为 4 + 诚实报告 5）。基线 863 → 877。
 
 **载体必须重建**：`Uninstall.ps1` 与 `_Common.ps1` 都是 `uninstall.exe` 的内嵌资源，`UninstallCarrier.Tests.ps1` 会逐字节比对内嵌副本与源文件。改完这两个脚本**必须**重新 `dotnet publish`，否则测试红。
+### C7 记录（重建产物 + 端到端验证 + 两个连带缺陷）
+
+**提交**：待填
+
+**四条构建链**（全部跑通）：
+
+```
+cmd /c src\launcher\build.cmd            -> dist\dev-install\launcher\DshLauncher.exe
+cmd /c src\daemon\build.cmd              -> dist\dev-install\daemon\DshLauncherDaemon.exe
+cmd /c src\confighost\build.cmd          -> dist\dev-install\confighost\ (62.4 MB exe)
+powershell -File build\Build-Release.ps1 -> dist\release\ + dist\installer\Install.exe (84.9 MB)
+```
+
+`-CheckIss` → `ISS OK`（生成的 `.iss` 与提交的逐字节一致）。
+
+**端到端结果（安装到 `F:\Programs\DshLauncher`，真实托盘 + 真实守护进程）**：
+
+| 步骤 | 结果 |
+|---|---|
+| 静默安装 `/VERYSILENT /DIR=F:\Programs\DshLauncher` | 成功，8 项：4 个组件目录 + 2 个 `.lnk` + `Install.exe` + `uninstall.exe` |
+| 两棵树的事件名 | 生产 `Local\DshLauncher.Tray.Exit.4aa0add73baa11bc` / dev `…705dd2d8812c6de2` —— **不同**，安装根隔离成立 |
+| 真实卸载（两进程都在跑） | **2.5 秒**；打印「守护进程已退出」「托盘已退出」；两者自行退出，未强杀 |
+| 卸载后状态 | 安装根 **False** / 开始菜单组 **False** / ARP **0** / 残留进程 **0** / 数据目录 **True**（按设计保留） |
+
+### 连带发现的缺陷一：开始菜单与桌面快捷方式从来没被清理
+
+**现象**：卸载后开始菜单组 `DSH Web Launcher` 里留着 4 个 `.lnk`，`TargetPath` 全部指向已删除的 exe。
+
+**根因**：这 4 个 `.lnk` 由 Inno 的 `[Icons]` 段创建，但本项目 `Uninstallable=no`（用自研 `uninstall.exe`），所以 **Inno 的卸载器根本不参与**；而 `scripts\Uninstall.ps1` 从来没有清理它们的代码。两边都不管。
+
+**修法**：在 `[1/3]` 段里按 **`TargetPath` 是否落在本安装根下**收集快捷方式，逐个删；组目录空了再删组。**不按组名硬编码** —— 组名可能被用户在安装时改过，而"目标在本安装根下"才是"这个图标属于本安装"的定义。组里若还有别人的图标，保留并说一句。
+
+**实测（修复后）**：
+
+```
+· 快捷方式 4 个（开始菜单 / 桌面，目标在本安装目录下）
+  [OK] 已删除 快捷方式 卸载.lnk
+  [OK] 已删除 快捷方式 启动托盘.lnk
+  [OK] 已删除 快捷方式 守护进程.lnk
+  [OK] 已删除 快捷方式 配置窗口.lnk
+  [OK] 已删除空的开始菜单组
+```
+
+### 连带发现的缺陷二：ARP 键名多一个右括号（A6 遗留）
+
+**现象**：`[Registry]` 段写出 `{D5A7E2C1-…}}_is1` —— 结尾多一个 `}`。
+
+**根因**（实测确认）：Inno 里 `{{{#AppId}}}` 的展开是 `{{` → 字面量 `{`，`{#AppId}` → GUID，剩下的 `}}` **又变成一个字面量 `}`**。所以：
+
+| 写法 | 实际结果 |
+|---|---|
+| `{{{#AppId}}}` | `{GUID}}` ← 多一个右括号 |
+| `{{{#AppId}}` | `{GUID}` ← 正确 |
+
+**为什么之前没暴露**：`UninstallString` 是单独一行写的（用 `"""` 转义，不走 AppId），所以「程序和功能」能正常卸载。坏的只有 `[Registry]` 子键名。
+
+**同时发现的第三个问题**：`build\installer\code.iss` 用的是 `{#AppId}_is1`（**不带花括号**），那是**另一个键**。修复模式（REPAIR）写 `InstallLocation` 会写到一个没人读的地方。
+
+**修法**：`Build-Release.ps1` 的 8 处 + `code.iss` 的 1 处统一成 `{{{#AppId}}_is1`。
+
+**新增断言**（`InnoScript.Tests.ps1` +4 条）：
+
+| 断言 | 内容 |
+|---|---|
+| 正确写法出现 ≥ 9 次 | `Uninstall\{{{#AppId}}_is1` |
+| 错误写法出现 0 次 | `Uninstall\{{{#AppId}}}_is1` |
+| 裸 GUID 出现 0 次 | `Uninstall\{#AppId}_is1` |
+| 计数用字面量而非正则 | 路径里的 `\` 与 `{` 都是正则元字符；一个跨引号的正则实测匹配出了一大段 Pascal 代码 |
+
+**实测（修复后）**：`[{D5A7E2C1-4B93-4F08-9E6D-3A1B7C5D8E24}_is1]` —— 标准格式，卸载时能正确删除。
+
+### 最终测试基线
+
+| 套件 | 结果 |
+|---|---|
+| `scripts\tests\Run-Tests.ps1` | **884 / 0**（起始 841，C1 +17、C4 +5、C5/C6 +14、C7 +7） |
+| `dotnet test src\launcher\tests\Tray.Tests.csproj` | 32 / 0 |
+| `dotnet test src\confighost\tests\ConfigHost.Tests.csproj` | 48 / 0 |
+| `node --test src\tools\test-page-logic.mjs` | 16 / 0 |

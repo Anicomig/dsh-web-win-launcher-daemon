@@ -206,14 +206,14 @@ function New-InnoScript {
 
     # --- [Registry]：我们自己的「程序和功能」条目 ---
     Add '[Registry]'
-    Add 'Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}}_is1"; ValueType: string; ValueName: "DisplayName"; ValueData: "{#AppName}"; Flags: uninsdeletekeyifempty'
-    Add 'Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}}_is1"; ValueType: string; ValueName: "DisplayIcon"; ValueData: "{app}\uninstall.exe"; Flags: uninsdeletekeyifempty'
-    Add 'Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}}_is1"; ValueType: string; ValueName: "InstallLocation"; ValueData: "{app}"; Flags: uninsdeletekeyifempty'
-    Add 'Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}}_is1"; ValueType: string; ValueName: "Publisher"; ValueData: "DSH"; Flags: uninsdeletekeyifempty'
-    Add 'Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}}_is1"; ValueType: string; ValueName: "DisplayVersion"; ValueData: "{#AppVersion}"; Flags: uninsdeletekeyifempty'
-    Add 'Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}}_is1"; ValueType: string; ValueName: "UninstallString"; ValueData: """{app}\uninstall.exe"""; Flags: uninsdeletekeyifempty'
-    Add 'Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}}_is1"; ValueType: dword;  ValueName: "NoModify"; ValueData: "1"; Flags: uninsdeletekeyifempty'
-    Add 'Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}}_is1"; ValueType: dword;  ValueName: "NoRepair"; ValueData: "1"; Flags: uninsdeletekeyifempty'
+    Add 'Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}_is1"; ValueType: string; ValueName: "DisplayName"; ValueData: "{#AppName}"; Flags: uninsdeletekeyifempty'
+    Add 'Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}_is1"; ValueType: string; ValueName: "DisplayIcon"; ValueData: "{app}\uninstall.exe"; Flags: uninsdeletekeyifempty'
+    Add 'Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}_is1"; ValueType: string; ValueName: "InstallLocation"; ValueData: "{app}"; Flags: uninsdeletekeyifempty'
+    Add 'Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}_is1"; ValueType: string; ValueName: "Publisher"; ValueData: "DSH"; Flags: uninsdeletekeyifempty'
+    Add 'Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}_is1"; ValueType: string; ValueName: "DisplayVersion"; ValueData: "{#AppVersion}"; Flags: uninsdeletekeyifempty'
+    Add 'Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}_is1"; ValueType: string; ValueName: "UninstallString"; ValueData: """{app}\uninstall.exe"""; Flags: uninsdeletekeyifempty'
+    Add 'Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}_is1"; ValueType: dword;  ValueName: "NoModify"; ValueData: "1"; Flags: uninsdeletekeyifempty'
+    Add 'Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}_is1"; ValueType: dword;  ValueName: "NoRepair"; ValueData: "1"; Flags: uninsdeletekeyifempty'
     Add ''
 
     # --- [Run] ---

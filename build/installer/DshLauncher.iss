@@ -73,14 +73,14 @@ Name: "{group}\卸载";       Filename: "{app}\uninstall.exe";                Wo
 Name: "{autodesktop}\DSH Web Launcher"; Filename: "{app}\launcher\DshLauncher.exe"; WorkingDir: "{app}"; Components: launcher; Tasks: desktopicon
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}}_is1"; ValueType: string; ValueName: "DisplayName"; ValueData: "{#AppName}"; Flags: uninsdeletekeyifempty
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}}_is1"; ValueType: string; ValueName: "DisplayIcon"; ValueData: "{app}\uninstall.exe"; Flags: uninsdeletekeyifempty
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}}_is1"; ValueType: string; ValueName: "InstallLocation"; ValueData: "{app}"; Flags: uninsdeletekeyifempty
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}}_is1"; ValueType: string; ValueName: "Publisher"; ValueData: "DSH"; Flags: uninsdeletekeyifempty
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}}_is1"; ValueType: string; ValueName: "DisplayVersion"; ValueData: "{#AppVersion}"; Flags: uninsdeletekeyifempty
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}}_is1"; ValueType: string; ValueName: "UninstallString"; ValueData: """{app}\uninstall.exe"""; Flags: uninsdeletekeyifempty
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}}_is1"; ValueType: dword;  ValueName: "NoModify"; ValueData: "1"; Flags: uninsdeletekeyifempty
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}}_is1"; ValueType: dword;  ValueName: "NoRepair"; ValueData: "1"; Flags: uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}_is1"; ValueType: string; ValueName: "DisplayName"; ValueData: "{#AppName}"; Flags: uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}_is1"; ValueType: string; ValueName: "DisplayIcon"; ValueData: "{app}\uninstall.exe"; Flags: uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}_is1"; ValueType: string; ValueName: "InstallLocation"; ValueData: "{app}"; Flags: uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}_is1"; ValueType: string; ValueName: "Publisher"; ValueData: "DSH"; Flags: uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}_is1"; ValueType: string; ValueName: "DisplayVersion"; ValueData: "{#AppVersion}"; Flags: uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}_is1"; ValueType: string; ValueName: "UninstallString"; ValueData: """{app}\uninstall.exe"""; Flags: uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}_is1"; ValueType: dword;  ValueName: "NoModify"; ValueData: "1"; Flags: uninsdeletekeyifempty
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}_is1"; ValueType: dword;  ValueName: "NoRepair"; ValueData: "1"; Flags: uninsdeletekeyifempty
 
 ; 初始化由 [Code] 的 RunInitialization 执行（[Run] 拿不到退出码，会静默吞掉失败）
 
@@ -297,7 +297,7 @@ begin
   begin
     { 预置安装目录：写 InstallLocation，Inno 会拿它当目录页默认值 }
     RegWriteStringValue(HKCU,
-      'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#AppId}_is1',
+      'Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}_is1',
       'InstallLocation', DshRoot);
     Log('DSHPRESETDIR=' + DshRoot);
     Result := True;

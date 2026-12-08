@@ -1,4 +1,4 @@
-﻿// ============================================================================
+// ============================================================================
 //  code.iss —— 手写片段：[Code] 段（Pascal Script）
 //
 //  由 build\Build-Release.ps1 原样拼进生成的 DshLauncher.iss 的 [Code] 段。
@@ -189,7 +189,7 @@ begin
   begin
     { 预置安装目录：写 InstallLocation，Inno 会拿它当目录页默认值 }
     RegWriteStringValue(HKCU,
-      'Software\Microsoft\Windows\CurrentVersion\Uninstall\{#AppId}_is1',
+      'Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}_is1',
       'InstallLocation', DshRoot);
     Log('DSHPRESETDIR=' + DshRoot);
     Result := True;

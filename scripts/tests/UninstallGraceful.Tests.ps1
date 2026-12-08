@@ -83,3 +83,14 @@ Assert-Contains $__dshText '关闭 dsh web' '卸载必须告诉用户怎么释�
 # 卸载不得自己结束 node —— 用户明确要求 node 一律不碰
 Assert-False ($__dshText -match 'Stop-Process[^\n]*node') '卸载脚本不得结束 node 进程'
 Assert-False ($__dshText -match "Get-Process[^\n]*'node'") '卸载脚本不得按名字查 node 进程'
+# ── 开始菜单 / 桌面快捷方式必须被清掉（C7 发现的真缺陷）─────────────
+# 这些 .lnk 由 Inno 的 [Icons] 段创建，但本项目 Uninstallable=no（用自研
+# uninstall.exe），所以 Inno 的卸载器不管它们。以前我们也没管 —— 实测
+# 安装到 F:\Programs\DshLauncher 后卸载，开始菜单组里留下 4 个 .lnk，
+# TargetPath 全部指向已不存在的 exe。
+Assert-Contains $__dshText 'Start Menu\Programs' '卸载必须处理开始菜单组'
+Assert-Contains $__dshText 'CreateShortcut'      '卸载必须读快捷方式的 TargetPath 来判断归属'
+Assert-Contains $__dshText 'Desktop'             '卸载必须处理桌面快捷方式'
+
+# 归属判定：只删目标在本安装根下的图标，别人的图标不能碰
+Assert-Contains $__dshText 'ownedShortcuts' '卸载必须按 TargetPath 归属收集快捷方式，不能按组名硬删'

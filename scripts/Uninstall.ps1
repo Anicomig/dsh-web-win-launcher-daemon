@@ -310,10 +310,48 @@ try {
     Write-Host '[1/3] 清理安装数据（写在安装目录之外的东西）' -ForegroundColor White
     Write-Host '        · DshConfigHost 的 WebView2 缓存（可再生，不含你的配置）' -ForegroundColor Gray
     Write-Host '        · 启动文件夹里的两个自启 .lnk（只认这两个确切文件名）' -ForegroundColor Gray
+    Write-Host '        · 开始菜单与桌面上的快捷方式（指向本安装目录的那些）' -ForegroundColor Gray
     Write-Host '        · 老版本遗留的 dshlauncher:// 协议注册（新版根本不注册）' -ForegroundColor Gray
     Write-Host '        · 「程序和功能」里指向本安装目录的条目' -ForegroundColor Gray
     Describe-Targets @($udf, (Join-Path $startup 'LaunchDshLauncherDaemon.lnk'),
                           (Join-Path $startup 'LaunchDshLauncher.lnk'))
+
+    # 开始菜单组与桌面快捷方式：它们由 Inno 的 [Icons] 段创建，但本项目
+    # Uninstallable=no（用自研 uninstall.exe），所以 Inno 的卸载器不会管它们，
+    # 我们以前也没管 —— 结果是卸载后开始菜单里留下 4 个指向已删目录的死图标
+    # （实测：安装到 F:\Programs\DshLauncher 后卸载，组里 4 个 .lnk 的
+    # TargetPath 全部指向已不存在的 exe）。
+    #
+    # 清理方式：**按 TargetPath 是否落在本安装根下判定**，而不是按组名硬编码。
+    # 组名可能被用户在安装时改过；而"目标在本安装根下"才是"这个图标属于本安装"
+    # 的定义。逐个删 .lnk，组空了再删组目录 —— 组里若还有别人的图标，保留。
+    $startMenuGroup = Join-Path (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs') 'DSH Web Launcher'
+    $desktopDir = [Environment]::GetFolderPath([Environment+SpecialFolder]::Desktop)
+    if (-not $desktopDir) { $desktopDir = Join-Path $env:USERPROFILE 'Desktop' }
+
+    $ownedShortcuts = @()
+    $rootPrefix = $root.TrimEnd('\') + '\'
+    foreach ($dir in @($startMenuGroup, $desktopDir)) {
+        if (-not (Test-Path -LiteralPath $dir)) { continue }
+        foreach ($lnk in @(Get-ChildItem -LiteralPath $dir -Filter '*.lnk' -File -Force -ErrorAction SilentlyContinue)) {
+            $target = $null
+            try {
+                $sh = New-Object -ComObject WScript.Shell
+                $target = $sh.CreateShortcut($lnk.FullName).TargetPath
+            } catch { $target = $null }
+            if (-not $target) { continue }
+            if ($target.IndexOf($rootPrefix, [System.StringComparison]::OrdinalIgnoreCase) -eq 0) {
+                $ownedShortcuts += $lnk
+            }
+        }
+    }
+
+    if ($ownedShortcuts.Count -gt 0) {
+        Write-Host ('        · 快捷方式 {0} 个（开始菜单 / 桌面，目标在本安装目录下）' -f $ownedShortcuts.Count) -ForegroundColor DarkGray
+    } else {
+        Write-Host '        · 快捷方式 （没有指向本安装目录的图标）' -ForegroundColor DarkGray
+    }
+
     Write-Host ("        · 注册表 {0}  存在 = {1}" -f $regKey, (Test-Path $regKey)) -ForegroundColor DarkGray
     if ($arpKeys.Count -gt 0) {
         foreach ($k in $arpKeys) {
@@ -330,6 +368,27 @@ try {
         Remove-Target -Path $udf -Label 'WebView2 缓存目录'
         foreach ($n in @('LaunchDshLauncherDaemon.lnk','LaunchDshLauncher.lnk')) {
             Remove-Target -Path (Join-Path $startup $n) -Label "启动项 $n"
+        }
+        foreach ($lnk in $ownedShortcuts) {
+            Remove-Target -Path $lnk.FullName -Label ("快捷方式 " + $lnk.Name)
+        }
+        # 组里如果已经空了（只剩我们自己删掉的那些），连组目录一起删；
+        # 还有别人的图标就留着，并说一句，避免"我删了别人的东西"。
+        if (Test-Path -LiteralPath $startMenuGroup) {
+            $leftInGroup = @(Get-ChildItem -LiteralPath $startMenuGroup -Force -ErrorAction SilentlyContinue)
+            if ($leftInGroup.Count -eq 0) {
+                if ($DryRun) { Write-Host "      [DryRun] 将删除空组目录 $startMenuGroup" -ForegroundColor Magenta }
+                else {
+                    try {
+                        Remove-Item -LiteralPath $startMenuGroup -Force -ErrorAction Stop
+                        Write-Host '      [OK] 已删除空的开始菜单组' -ForegroundColor Green
+                    } catch {
+                        Write-Host ("      [提示] 开始菜单组目录删不掉：{0}" -f $_.Exception.Message) -ForegroundColor DarkGray
+                    }
+                }
+            } else {
+                Write-Host ('      [保留] 开始菜单组里还有 {0} 项不属于本安装，未删除' -f $leftInGroup.Count) -ForegroundColor DarkGray
+            }
         }
         if (Test-Path $regKey) {
             if ($DryRun) { Write-Host "      [DryRun] 将删除注册表 $regKey" -ForegroundColor Magenta }

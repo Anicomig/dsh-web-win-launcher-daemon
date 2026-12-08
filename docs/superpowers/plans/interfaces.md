@@ -126,7 +126,7 @@
 
 | 套件 | 命令 | 断言数 |
 |---|---|---|
-| PowerShell | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1` | **778**（BuildRelease 71 / DaemonPaths 54 / E2E 83 / Framework 40 / InstallJson 13 / Layout 30 / Migrate 35 / PathParity 345 / Scripts 76 / Toolchain 5 / UninstallCarrier 26） |
+| PowerShell | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1` | **787**（BuildRelease 71 / DaemonPaths 54 / E2E 83 / Framework 40 / InstallJson 13 / Layout 30 / Migrate 35 / PathParity 345 / Scripts 76 / Toolchain 5 / UninstallCarrier 26 / UninstallReg 9） |
 | 托盘 C# | `dotnet test src\launcher\tests\Tray.Tests.csproj` | **32**（16 路径 + 8 TrayConfig + 5 ShortcutSelfHeal + 3 ComponentPresence） |
 | ConfigHost C# | `dotnet test src\confighost\tests\ConfigHost.Tests.csproj` | **48**（19 原有 + 11 路径 + 18 T9 AppEnv） |
 | 页面逻辑 | `node --test src\tools\test-page-logic.mjs` | **16** |
@@ -2070,6 +2070,51 @@ function Write-InstallJson {
 - `Run-Tests.ps1 -Filter UninstallCarrier` -> **26 条断言，0 失败**
 - 全量 `Run-Tests.ps1` -> **778 条断言，0 失败**
 - Tray 32 / ConfigHost 48 / node 16 -> 全绿
+
+
+### A5 记录（卸载时清掉「程序和功能」条目）
+
+状态：完成
+提交：`9b7a816` feat(uninstall): remove the Add/Remove Programs entry for our install root
+　　　`71bdeb7` build: rebuild carrier and add a staleness check for it
+
+#### 与主表一致的部分
+- `Uninstall.ps1` 新增参数 `[string] $LegacyProtocolRegKey = 'HKCU:\Software\Classes\dshlauncher'`
+  —— 只为让测试指向一个假键，默认行为不变。
+- 第 [1] 段新增：**删除所有 `UninstallString` 里含本次安装根的 ARP 条目**
+  （`HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*`）。
+- 匹配用 `IndexOf($root, [StringComparison]::OrdinalIgnoreCase) -ge 0`，
+  **不是 `-like`** —— 路径里的 `[` `]` 在 `-like` 里是通配符；PS 5.1 也没有
+  `String.Contains(string, StringComparison)` 这个重载。
+- 条目在提问前**列出来**（`Describe-Targets` 之后单独一段），用户答「否」时不删。
+
+#### 与主表不一致的部分
+- 无。
+
+#### 主表未覆盖但下游（A6/A7）需要知道的
+1. **改了 `scripts\Uninstall.ps1` 或 `_Common.ps1` 就必须重编 `uninstall.exe`**：
+   载体把这两个脚本**内嵌**进二进制。不重编的话装出来的卸载器跑的还是旧逻辑，
+   而且**没有任何报错**。本项目今天已经踩了两次。
+   `build\Check-Toolchain.ps1` 现在会检查（比较产物 mtime 与两个脚本的 mtime），
+   过期时报 `MISSING: uninstall.exe — 产物比内嵌脚本旧`。
+2. **`Uninstall.ps1` 有"像不像安装根"的安全闸**：判据是
+   `<root>\daemon\DshLauncherDaemon.exe`、`<root>\launcher\DshLauncher.exe`、
+   `<root>\uninstall.exe` 三者之一存在。**测试树必须造出其中至少一个**，
+   否则卸载脚本直接 exit 2（本次测试第一版就栽在这里）。
+3. ARP 条目按 `UninstallString` 里**是否含本次安装根**匹配，所以：
+   - 同一个 AppId 重装到不同目录时，旧目录的条目不会被新卸载器误删（各自的根不同）；
+   - 指向别处的条目不受影响（已单独测）。
+
+#### 验证证据（实际跑过的命令与输出）
+- `Run-Tests.ps1 -Filter UninstallReg` → **9 条断言，0 失败**，exit 0
+- 全量 `Run-Tests.ps1` → **787 条断言，0 失败**
+- 场景覆盖：
+  - 第 [1] 段答「是」→ ARP 条目被删、遗留协议键（测试那个）被删、**真机遗留键不受影响**
+  - 第 [1] 段答「否」→ ARP 条目留下
+  - 第 [3] 段答「否」→ 用户数据文件数不变
+  - 不指向本安装根的 ARP 条目 → **不被删**
+- `Check-Toolchain.ps1` 新检查实测：把 `_Common.ps1` 的 mtime 推后 5 分钟 →
+  报 `MISSING: uninstall.exe`，exit 1；恢复后 → `OK`，exit 0
 
 ---
 

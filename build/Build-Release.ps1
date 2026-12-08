@@ -190,6 +190,9 @@ function New-InnoScript {
     Add 'Source: "..\..\scripts\Install.ps1";  DestDir: "{tmp}"; Flags: ignoreversion deleteafterinstall'
     Add 'Source: "..\..\scripts\_Common.ps1"; DestDir: "{tmp}"; Flags: ignoreversion deleteafterinstall'
     Add 'Source: "..\..\scripts\Migrate.ps1";  DestDir: "{tmp}"; Flags: ignoreversion deleteafterinstall'
+    Add '; 配置模板也内嵌一份：它原本只住在 confighost 组件里，而用户可以不勾那个组件 ——'
+    Add '; 那时 Install.ps1 就找不到模板，生成不出配置，安装以退出码 1 结束。'
+    Add 'Source: "..\..\src\confighost\default-config.ps1"; DestDir: "{tmp}"; Flags: ignoreversion deleteafterinstall'
     Add ''
 
     # --- [Icons]：只建开始菜单与桌面；安装根里的 .lnk 由 Install.ps1 建 ---

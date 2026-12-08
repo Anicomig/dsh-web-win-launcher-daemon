@@ -581,7 +581,7 @@ function Invoke-Initialization {
         $shown = if ($p) { $p } else { '未读到' }
         Write-Host ("   [5/5] {0} .. 存在 (端口 {1})" -f $script:ConfigPs1Name, $shown) -ForegroundColor Green
     } else {
-        $r = New-ConfigFromTemplate -TemplatePath $Layout.Template
+        $r = New-ConfigFromTemplate -TemplatePath (Get-TemplatePath -Layout $Layout)
         if ($null -eq $r) {
             Write-Host ("   [5/5] {0} .. 缺失且默认模板不可用，请跑 Fixed.cmd" -f $script:ConfigPs1Name) -ForegroundColor Red
             Add-Problem ("缺少 {0}；默认模板也不可读" -f $script:ConfigPs1Name)
@@ -659,6 +659,20 @@ $script:MachineKeys      = @('NODE_EXE','DSH_CLI','DSH_HOME','WORKSPACE_DIR')
 # 模板路径。**只接受 -Layout**：传 -Root 会在新布局下拼错（见上面的警告）。
 function Get-TemplatePath {
     param([Parameter(Mandatory=$true)] $Layout)
+    # 正常情况：模板在 confighost 组件里。
+    if (Test-Path -LiteralPath $Layout.Template -PathType Leaf) { return $Layout.Template }
+
+    # 但用户可以不勾 confighost 组件 —— 那时安装根里根本没有模板，
+    # 而"生成配置"和"生成 defaults.json"都依赖它。
+    # 安装器会把模板内嵌一份到 {tmp}（见 build\Build-Release.ps1 的 [Files]），
+    # 这里按几个候选顺序找：
+    #   ① 脚本自己所在目录（{tmp} 场景：Install.ps1 与模板都被装到同一处）
+    #   ② <安装根>\confighost\（正常情况，上面已判）
+    $here = $PSScriptRoot
+    if ($here) {
+        $candidate = [System.IO.Path]::Combine($here, 'default-config.ps1')
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
+    }
     return $Layout.Template
 }
 
@@ -858,8 +872,9 @@ function Write-DefaultsJsonFromTemplate {
         return $false
     }
     if (-not (Test-Path -LiteralPath $tpl -PathType Leaf)) {
-        Write-Host ("   [页面] 缺少默认模板 {0}，无法生成 defaults.json" -f $Layout.Template) -ForegroundColor Red
-        Add-Problem ("缺少默认模板 " + $Layout.Template)
+        $tplForMsg = Get-TemplatePath -Layout $Layout
+        Write-Host ("   [页面] 缺少默认模板 {0}，无法生成 defaults.json" -f $tplForMsg) -ForegroundColor Red
+        Add-Problem ("缺少默认模板 " + $tplForMsg)
         return $false
     }
 
@@ -989,6 +1004,20 @@ function Sync-StartupShortcuts {
 
     $sd = $StartupDir
     if (-not $sd) { $sd = [Environment]::GetFolderPath([Environment+SpecialFolder]::Startup) }
+    # GetFolderPath 在某些宿主下（受限进程 / 单文件宿主）会返回空串。
+    # 空串会让下面 Join-Path 抛 "Cannot bind argument to parameter 'Path'"，
+    # 整个安装以退出码 1 结束 —— 而"同步启动文件夹"本来就是个可选动作，
+    # 不该因为拿不到路径就让安装失败。所以退到环境变量，再拿不到就跳过。
+    if (-not $sd) {
+        $appData = $env:APPDATA
+        if ($appData) {
+            $sd = [System.IO.Path]::Combine($appData, 'Microsoft\Windows\Start Menu\Programs\Startup')
+        }
+    }
+    if (-not $sd) {
+        Write-Host "   [4/5] 启动文件夹同步 ................ 跳过（拿不到启动文件夹路径）" -ForegroundColor Yellow
+        return
+    }
     Write-Host "   [4/5] 启动文件夹同步 ................" -ForegroundColor Green
     Write-Host ("         位置: {0}" -f $sd) -ForegroundColor DarkGray
 
@@ -1095,8 +1124,9 @@ function Test-InstallIntegrity {
 
     # 与模板比对字段齐全度（模板属于 confighost 组件；没装就没有可比对的骨架）
     $tplVals = $null
-    if (Test-Path -LiteralPath $Layout.Template -PathType Leaf) {
-        $tplVals = Get-TemplateConfigValues -TemplatePath $Layout.Template
+    $tplResolved = Get-TemplatePath -Layout $Layout
+    if (Test-Path -LiteralPath $tplResolved -PathType Leaf) {
+        $tplVals = Get-TemplateConfigValues -TemplatePath $tplResolved
     }
     if ($null -ne $tplVals) {
         $missing = @()
@@ -1108,7 +1138,11 @@ function Test-InstallIntegrity {
         }
     }
     if ($txt -match '__DETECT_') {
-        $r += [PSCustomObject]@{ Level='FAIL'; Item='配置含未替换占位符'; Detail='重置过但探测失败，请填真实路径' }
+        # 未替换的占位符 = 本机没探测到那个路径（典型：没装 dsh CLI）。
+        # 这不是"装坏了"，而是"这台机器上那项需要用户自己填" ——
+        # 判 FAIL 会让安装以退出码 1 结束，而实际上托盘/守护进程都能正常装。
+        # 所以降为 WARN：安装成功，但提醒用户去配置窗口把那项填上。
+        $r += [PSCustomObject]@{ Level='WARN'; Item='配置含未替换占位符'; Detail='这些项本机没探测到，请在配置窗口里手动填写真实路径' }
     }
 
     # 数值合法性（与 DshConfigHost 页面里的规则保持一致）

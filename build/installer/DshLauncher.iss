@@ -61,6 +61,9 @@ Source: "{#PayloadRoot}\uninstall.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\..\scripts\Install.ps1";  DestDir: "{tmp}"; Flags: ignoreversion deleteafterinstall
 Source: "..\..\scripts\_Common.ps1"; DestDir: "{tmp}"; Flags: ignoreversion deleteafterinstall
 Source: "..\..\scripts\Migrate.ps1";  DestDir: "{tmp}"; Flags: ignoreversion deleteafterinstall
+; 配置模板也内嵌一份：它原本只住在 confighost 组件里，而用户可以不勾那个组件 ——
+; 那时 Install.ps1 就找不到模板，生成不出配置，安装以退出码 1 结束。
+Source: "..\..\src\confighost\default-config.ps1"; DestDir: "{tmp}"; Flags: ignoreversion deleteafterinstall
 
 [Icons]
 Name: "{group}\启动托盘";   Filename: "{app}\launcher\DshLauncher.exe";     WorkingDir: "{app}"; Components: launcher;   Tasks: startmenu
@@ -159,6 +162,7 @@ begin
 
   P := Pos('"installRoot"', T);
   if P = 0 then Exit;
+  { 只删键名本身（13 个字符）。它前面的 { 与后面的 : 都还在。 }
   Delete(T, P, 13);
 
   P := Pos(':', T);
@@ -173,6 +177,13 @@ begin
   if R = 0 then Exit;
 
   Result := Copy(T, 1, R - 1);
+
+  { 上面删完键名后，路径前面还残留着 JSON 的开头 { ——
+    实测结果是 "{C:\test\app"。这里把开头非盘符的字符切掉：
+    路径一定以 X: 或 \\ 开头，所以一直切到第一个字母+冒号为止。 }
+  while (Length(Result) > 2) and (Result[2] <> ':') and (Copy(Result, 1, 2) <> '\\') do
+    Delete(Result, 1, 1);
+
   { JSON 里的反斜杠是转义的（两个），还原成单个。
     StringChangeEx 是**原地修改**（var 参数），返回 Boolean 表示是否成功 ——
     不要写成 Result := StringChangeEx(...)，那是类型不匹配。 }
@@ -324,7 +335,11 @@ var
   PsExe, TmpDir, AppDir, Script, Params, LogFile: String;
   ResultCode: Integer;
 begin
-  PsExe := ExpandConstant('{sys}\powershell.exe');
+  // powershell.exe 在系统目录的 WindowsPowerShell\v1.0 子目录下，
+  // 不在系统目录根。写根目录下的 powershell.exe 会得到一个不存在的路径，
+  // Exec 直接返回 False（实测：PROBE psexeExists=False，rc=2）。
+  // 注意这里用 // 而不是花括号注释：花括号里再出现花括号会提前闭合。
+  PsExe := ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe');
   TmpDir := ExpandConstant('{tmp}');
   AppDir := ExpandConstant('{app}');
   LogFile := ExpandConstant('{log}');
@@ -352,14 +367,18 @@ begin
   if not FileExists(Script) then
   begin
     Log('DSHRUNRESULT=MISSING ' + Script);
-    MsgBox(FmtMessage(CustomMessage('InstallFailed'), ['-1', LogFile]), mbError, MB_OK);
+    { 静默安装时绝不弹框 —— 那会让无人值守的安装永久挂起（实测）。
+      失败信息已经在日志里，安装器会用非零退出码结束。 }
+    if not WizardSilent then
+      MsgBox(FmtMessage(CustomMessage('InstallFailed'), ['-1', LogFile]), mbError, MB_OK);
     Abort;
   end;
 
   if not Exec(PsExe, Params, AppDir, SW_HIDE, ewWaitUntilTerminated, ResultCode) then
   begin
     Log('DSHRUNRESULT=EXECFAILED');
-    MsgBox(FmtMessage(CustomMessage('InstallFailed'), ['-2', LogFile]), mbError, MB_OK);
+    if not WizardSilent then
+      MsgBox(FmtMessage(CustomMessage('InstallFailed'), ['-2', LogFile]), mbError, MB_OK);
     Abort;
   end;
 
@@ -369,7 +388,8 @@ begin
   begin
     { 注意：这里的数组字面量不能以 [ 开头一行的形式出现 ——
       Inno 的解析器看到行首的 [ 会当成段落标签（Invalid section tag）。 }
-    MsgBox(FmtMessage(CustomMessage('InstallFailed'), [IntToStr(ResultCode), LogFile]), mbError, MB_OK);
+    if not WizardSilent then
+      MsgBox(FmtMessage(CustomMessage('InstallFailed'), [IntToStr(ResultCode), LogFile]), mbError, MB_OK);
     Abort;
   end;
 end;

@@ -2622,3 +2622,66 @@ powershell -File build\Build-Release.ps1 -> dist\release\ + dist\installer\Insta
 | `dotnet test src\launcher\tests\Tray.Tests.csproj` | 32 / 0 |
 | `dotnet test src\confighost\tests\ConfigHost.Tests.csproj` | 48 / 0 |
 | `node --test src\tools\test-page-logic.mjs` | 16 / 0 |
+---
+
+## §5 版本号单一真相（2026-12-08）
+
+**问题**：改一次版本号要动 4 处硬编码 + 5 条测试断言。漏任何一处就会出现
+「安装包说 0.5.0，托盘文件属性说 0.4.0」这种自相矛盾。
+
+**关键事实**（实测，决定了方案）：
+
+| 事实 | 验证方式 | 结论 |
+|---|---|---|
+| 用户机器上没有 `build\` | `dist\release` 只有组件目录 + uninstall.exe | **运行时读 JSON 不可行**，只能构建期注入 |
+| exe 的版本焊死在 PE 资源里 | 改 JSON 不重编译，exe 哈希与版本都不变 | 改版本必须重编译 |
+| PS2EXE `-version` 确实写进 FileVersion | 编译 0.4.0 后读自己 = `0.4.0` | daemon 可以运行时读回自己的版本 |
+| 以 `.ps1` 直跑时 `MainModule` 是 `powershell.exe` | 读出来是 `10.0.26100.5074` | 只考虑 exe，不处理直跑（用户明确要求） |
+| `Install.exe` 不可复现 | 连编两次哈希不同 | **不能用安装包哈希校验发布物**；载荷本身可复现 |
+| `uninstall.exe` 版本是 `1.0.0` | 与产品版本无关 | 改产品版本**不需要**重建载体 |
+
+**方案**：拆成两份 JSON，职责分离。
+
+| 文件 | 内容 | 什么时候改 |
+|---|---|---|
+| `build\version.json` | `version` / `appId` / `productName` / `publisher` | 发版时 |
+| `build\components.json` | 4 个组件的 id / name / source / runtime | 增删组件时 |
+
+版本号从 `components.json` **移出**，不再有两份。
+
+**三处消费方式**：
+
+| 组件 | 读法 | 位置 |
+|---|---|---|
+| 托盘 | `build.cmd` 读 JSON → csc `AssemblyVersion` | `src\launcher\build.cmd` |
+| 配置窗口 | `build.cmd` 读 JSON → `dotnet /p:Version=` | `src\confighost\build.cmd`（本来就是这么做的，是模板） |
+| 守护进程 | `build.cmd` 读 JSON → `PS2EXE -version`；**脚本运行时用 `FileVersionInfo` 读回** | `src\daemon\build.cmd` + `DshLauncherDaemon.ps1` |
+
+**守护进程为什么改成运行时读**：`DAEMON_VERSION` 是个字面量，与 exe 的 PE 资源
+必然可能不一致（`Build-Release.ps1` 以前只改发行树的**脚本副本**，从不重编译 exe，
+自己都会打 WARN 承认这点）。改成读自己的 PE 资源后，日志里的版本**永远**等于
+exe 的版本。
+
+**新增 `build\Bump-Version.ps1`**：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File build\Bump-Version.ps1 -Version 0.5.0 -Build
+```
+
+- 只改 `version.json`（用正则只换 version 的值，不重排整个文件）
+- `-Build` 时依次跑三条组件构建链 + `Build-Release.ps1`
+- 最后**回读四个产物**的 FileVersion 逐个核对，任一不符则 exit 1
+
+**踩到的坑**：
+
+1. **`Install.exe` 的 FileVersion 带尾部空格填充**（`"0.4.0               "`），
+   直接比会永远不等。必须 `.Trim()`。
+2. **`edit` 工具反复抹掉 BOM**，导致 `.ps1` 里的中文注释变乱码、
+   `BuildRelease.Tests.ps1` 报 "Missing closing ')'"。每次改完 `.ps1` 都要补 BOM。
+3. **`Build-Release.ps1` 的 7a/7b 段原本做字符串替换**（改 daemon 脚本里的
+   `DAEMON_VERSION`、改托盘 `build.cmd` 里的 `set VERSION=`）。版本改成运行时读 /
+   读 JSON 之后这两段替换会**破坏**源码，已改为：7a 原样复制 + 校验含
+   `GetVersionInfo`；7b 只加文件头注释记录构建版本。
+
+**测试**：`BuildRelease.Tests.ps1` 与 `InnoScript.Tests.ps1` 不再硬编码版本号，
+改为从 `version.json` 读期望值。基线仍是 **884 / 0**（断言数没变，只是期望值来源变了）。

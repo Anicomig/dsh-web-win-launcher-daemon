@@ -13,9 +13,9 @@ if "%ROOT:~-1%"=="\" set ROOT=%ROOT:~0,-1%
 
 set PROJ=ConfigHost.csproj
 
-rem Version has a single source of truth: build\components.json. Two levels up is
+rem Version has a single source of truth: build\version.json. Two levels up is
 rem the repo root (this file lives in <repo>\src\confighost).
-set MANIFEST=%ROOT%\..\..\build\components.json
+set MANIFEST=%ROOT%\..\..\build\version.json
 set VERSION=
 for /f "usebackq delims=" %%v in (`powershell -NoProfile -Command "(Get-Content -Raw '%MANIFEST%' | ConvertFrom-Json).version"`) do set VERSION=%%v
 if "%VERSION%"=="" (

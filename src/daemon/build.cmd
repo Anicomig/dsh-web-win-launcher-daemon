@@ -5,7 +5,15 @@ if "%ROOT:~-1%"=="\" set ROOT=%ROOT:~0,-1%
 set OUT=%ROOT%\..\..\dist\dev-install\daemon
 set SRC=%ROOT%\DshLauncherDaemon.ps1
 set EXE=%OUT%\DshLauncherDaemon.exe
-set VERSION=0.4.0
+rem Single source of truth is build\version.json (NOT a literal in this file).
+rem Two levels up is the repo root (this file lives in <repo>\src\daemon).
+set MANIFEST=%ROOT%\..\..\build\version.json
+set VERSION=
+for /f "usebackq delims=" %%v in (`powershell -NoProfile -Command "(Get-Content -Raw '%MANIFEST%' | ConvertFrom-Json).version"`) do set VERSION=%%v
+if "%VERSION%"=="" (
+  echo BUILD FAILED - cannot read version from "%MANIFEST%" 1>&2
+  exit /b 1
+)
 
 rem Optional override: build.cmd -Out <dir>
 if /i "%~1"=="-Out" if not "%~2"=="" set OUT=%~2

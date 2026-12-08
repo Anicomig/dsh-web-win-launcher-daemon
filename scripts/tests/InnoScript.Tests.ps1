@@ -5,7 +5,7 @@
 #       2. 生成的 .iss 段落齐全、关键约束都在
 #       3. 生成的 .iss 里没有机器相关的绝对路径（否则 -CheckIss 会随机器而变）
 #       4. -CheckIss 与仓库里提交的逐字节一致
-#       5. 生成物是 components.json 的纯函数：改 manifest 的 version 会改变输出
+#       5. 生成物是 version.json 的纯函数：改 version 会改变输出
 
 . (Join-Path $PSScriptRoot 'TestFramework.ps1')
 
@@ -61,23 +61,24 @@ Assert-True ($__dshTxt -notmatch 'DshWebLauncherDaemon\\dist') '生成的 .iss �
 & powershell -NoProfile -ExecutionPolicy Bypass -File $__dshBuild -CheckIss 2>&1 | Out-Null
 Assert-Equal 0 $LASTEXITCODE '-CheckIss 必须通过（生成的 .iss 与提交的不一致）'
 
-# ---- 6. 生成物是 manifest 的纯函数 ----
-# 临时改 manifest 的 version，生成的 AppVersion 必须跟着变。
-$__dshManifestPath = [System.IO.Path]::Combine($__dshRepo, 'build\components.json')
-$__dshManifestOrig = [System.IO.File]::ReadAllText($__dshManifestPath, [System.Text.Encoding]::UTF8)
+# ---- 6. 生成物是 version.json 的纯函数 ----
+# 临时改 version.json 的 version，生成的 AppVersion 必须跟着变。
+# 注意目标是 version.json，不是 components.json —— version 已经迁走了。
+$__dshVersionPath = [System.IO.Path]::Combine($__dshRepo, "build\version.json")
+$__dshVersionOrig = [System.IO.File]::ReadAllText($__dshVersionPath, [System.Text.Encoding]::UTF8)
 try {
-    $__dshChanged = $__dshManifestOrig -replace '("version"\s*:\s*")[^"]*(")', '${1}9.8.7${2}'
-    [System.IO.File]::WriteAllText($__dshManifestPath, $__dshChanged, (New-Object System.Text.UTF8Encoding($false)))
+    $__dshChanged = $__dshVersionOrig -replace '("version"\s*:\s*")[^"]*(")', '${1}9.8.7${2}'
+    [System.IO.File]::WriteAllText($__dshVersionPath, $__dshChanged, (New-Object System.Text.UTF8Encoding($false)))
 
     & powershell -NoProfile -ExecutionPolicy Bypass -File $__dshBuild -EmitIssOnly 2>&1 | Out-Null
     Assert-Equal 0 $LASTEXITCODE '改 version 后 -EmitIssOnly 仍必须成功'
 
     $__dshNewTxt = Get-Content -LiteralPath $__dshIss -Raw -Encoding UTF8
-    Assert-Contains $__dshNewTxt '9.8.7' '生成的 .iss 必须反映 manifest 的新版本号'
+    Assert-Contains $__dshNewTxt '9.8.7' '生成的 .iss 必须反映 version.json 的新版本号'
 }
 finally {
-    # 恢复 manifest 与 .iss
-    [System.IO.File]::WriteAllText($__dshManifestPath, $__dshManifestOrig, (New-Object System.Text.UTF8Encoding($false)))
+    # 恢复 version.json 与 .iss
+    [System.IO.File]::WriteAllText($__dshVersionPath, $__dshVersionOrig, (New-Object System.Text.UTF8Encoding($false)))
     & powershell -NoProfile -ExecutionPolicy Bypass -File $__dshBuild -EmitIssOnly 2>&1 | Out-Null
 }
 # Registry 段与 [Code] 段必须指向**同一个** ARP 键。

@@ -36,10 +36,31 @@ param(
     [string] $OutFile
 )
 
-# Release version. Kept in step with DshLauncher\build.cmd's VERSION and the git
-# tag, so a log line is enough to tell which build produced it. PS2EXE also takes
-# this as -version at compile time; see README_DSH.md.
-$script:DAEMON_VERSION = '0.4.0'
+# Release version, read from this exe's own PE version resource.
+#
+# Why read it instead of hardcoding: the version is baked in at build time by
+# src\daemon\build.cmd (PS2EXE -version, sourced from build\version.json). The
+# PE resource is therefore already the truth, and a literal here would be a
+# second copy that drifts the moment someone forgets to bump it.
+#
+# Reading it also removes a class of confusion: previously the exe's file
+# properties and this log line could disagree, because Build-Release.ps1 only
+# rewrites the *release tree copy* of this script and never recompiles the exe.
+#
+# Scope note: only the compiled exe matters. Running this .ps1 directly (source
+# testing) would make MainModule.FileName point at powershell.exe and report
+# PowerShell's own version; that case is deliberately not handled — the script
+# is not meant to run standalone.
+$script:DAEMON_VERSION = 'unknown'
+try {
+    $selfExe = [System.Diagnostics.Process]::GetCurrentProcess().MainModule.FileName
+    if ($selfExe -and (Test-Path -LiteralPath $selfExe)) {
+        $selfInfo = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($selfExe)
+        if ($selfInfo.FileVersion) { $script:DAEMON_VERSION = $selfInfo.FileVersion }
+    }
+} catch {
+    # Never let a version lookup stop the daemon from starting.
+}
 
 # Resolve the application directory.
 #

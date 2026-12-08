@@ -9,7 +9,7 @@
 
       - 运行物清单来自 build\components.json（唯一真相，见 interfaces.md §1.4）
       - 运行物来源 = dist\dev-install\<component>\；launcher 的 .vbs/.lnk 从 src\launcher\ 取
-      - 版本号来源 = components.json 的 version，可用 -Version 覆盖
+      - 版本号来源 = version.json 的 version，可用 -Version 覆盖
 
     产物：
       <Out>\launcher\  <Out>\confighost\  <Out>\daemon\  [<Out>\plugins\]  <Out>\log\
@@ -25,7 +25,7 @@
     发行树目录。默认 <repo>\dist\release。相对路径按仓库根解析。
 
 .PARAMETER Version
-    版本号，默认取 build\components.json 的 version。
+    版本号，默认取 build\version.json 的 version。
 
 .PARAMETER SkipPlugins
     跳过 plugins 组件。submodule 未初始化（目录空）时也会自动跳过并 WARN。
@@ -49,6 +49,8 @@ $ErrorActionPreference = 'Stop'
 if (-not $PSScriptRoot) { Write-Host 'ERROR: 无法定位脚本目录（PSScriptRoot 为空）' -ForegroundColor Red; exit 1 }
 $RepoRoot = (Split-Path -Parent $PSScriptRoot).TrimEnd('\')
 $ManifestPath = Join-Path $PSScriptRoot 'components.json'
+# 版本/产品元数据的唯一真相。与组件清单分开：加组件不碰版本文件，发版不碰组件清单。
+$VersionPath  = Join-Path $PSScriptRoot 'version.json'
 
 # 安装时由 Install.ps1 生成的 .lnk —— 源码树里本来就没有，缺失不算错误。
 $InstallTimeShortcuts = @('LaunchDshLauncher.lnk', 'LaunchDshLauncherDaemon.lnk')
@@ -105,11 +107,11 @@ function New-InnoScript {
     $script:__nl = $nl
 
     # appId 的花括号必须剥掉：#define 里存裸 GUID，[Setup] 里用 {{{#AppId}}} 转义。
-    $appIdRaw = [string] $Manifest.appId
+    $appIdRaw = [string] $verMeta.appId
     $appId = $appIdRaw.Trim()
     if ($appId.StartsWith('{')) { $appId = $appId.Substring(1) }
     if ($appId.EndsWith('}')) { $appId = $appId.Substring(0, $appId.Length - 1) }
-    $appVer = [string] $Manifest.version
+    $appVer = [string] $verMeta.version
 
     # --- 文件头 ---
     Add '; ============================================================================'
@@ -294,11 +296,25 @@ if (-not $manifest.components) { Fail '组件清单缺少 components 数组' }
 $components = @($manifest.components)
 Write-Ok ('组件清单: ' + $ManifestPath + '（' + $components.Count + ' 个组件）')
 
+# 版本/产品元数据的唯一真相（与组件清单分开）。
+if (-not (Test-Path -LiteralPath $VersionPath -PathType Leaf)) {
+    Fail ('找不到版本文件: ' + $VersionPath)
+}
+$versionText = [System.IO.File]::ReadAllText($VersionPath, [System.Text.Encoding]::UTF8)
+try {
+    $verMeta = $versionText | ConvertFrom-Json
+} catch {
+    Fail ('版本文件不是合法 JSON: ' + $_.Exception.Message)
+}
+if (-not $verMeta.version) { Fail ('版本文件缺少 version 字段: ' + $VersionPath) }
+if (-not $verMeta.appId)   { Fail ('版本文件缺少 appId 字段: ' + $VersionPath) }
+Write-Ok ('版本文件: ' + $VersionPath + '（' + $verMeta.version + '）')
+
 # ---------------------------------------------------------------------------
 # 2. 版本号：-Version 优先，否则取清单
 # ---------------------------------------------------------------------------
-$ver = if ($Version) { $Version.Trim() } else { [string]$manifest.version }
-if (-not $ver) { Fail '无法确定版本号：清单没有 version 字段，也没传 -Version' }
+$ver = if ($Version) { $Version.Trim() } else { [string]$verMeta.version }
+if (-not $ver) { Fail '无法确定版本号：version.json 没有 version 字段，也没传 -Version' }
 if ($ver -notmatch '^\d+(\.\d+){0,3}$') { Fail ('版本号格式非法（只允许数字和点）: ' + $ver) }
 # 托盘的 csc 版本资源要 4 段：不足补 .0
 $verParts = @($ver.Split('.'))
@@ -492,26 +508,18 @@ if (Test-Path -LiteralPath $uninstSrc -PathType Container) {
 # ---------------------------------------------------------------------------
 Write-Step '注入版本号'
 
-# 7a. daemon：把源码脚本里的 $script:DAEMON_VERSION 改成清单版本，写到**发行树的副本**。
-#     ps2exe 编译的 exe 无法事后改字符串，所以这里只保证发行树里的脚本副本一致；
-#     若源码版本与清单版本不同，说明 dev 树的 exe 是旧版本编译的，明确 WARN 出来。
+# 7a. daemon：把源码脚本原样复制到发行树。
+#     版本**不再做字符串替换** —— 版本现在由 exe 自身的 PE 资源提供
+#     （src\daemon\build.cmd 用 PS2EXE -version 在构建时写入，源头是
+#     build\version.json），脚本运行时用 FileVersionInfo 读回来。
+#     所以这里既不需要、也不应该改写任何一行。
 $srcDaemonPs1 = Join-Path $RepoRoot 'src\daemon\DshLauncherDaemon.ps1'
 if (-not (Test-Path -LiteralPath $srcDaemonPs1 -PathType Leaf)) {
     Fail ('找不到 daemon 脚本: ' + $srcDaemonPs1)
 }
 $daemonText = [System.IO.File]::ReadAllText($srcDaemonPs1, [System.Text.Encoding]::UTF8)
-$verPattern = '(?m)^\$script:DAEMON_VERSION\s*=\s*''([^'']*)'''
-$verMatch = [regex]::Match($daemonText, $verPattern)
-if (-not $verMatch.Success) {
-    Fail ('src\daemon\DshLauncherDaemon.ps1 里找不到 $script:DAEMON_VERSION 赋值')
-}
-$sourceDaemonVersion = $verMatch.Groups[1].Value
-# 替换串里 $$ 是 .NET 的转义写法，代表一个字面 $
-$verReplacement = '$$script:DAEMON_VERSION = ' + [char]39 + $ver + [char]39
-$daemonInjected = [regex]::Replace($daemonText, $verPattern, $verReplacement)
-$expectedLine = '$script:DAEMON_VERSION = ' + [char]39 + $ver + [char]39
-if (-not $daemonInjected.Contains($expectedLine)) {
-    Fail '版本注入失败：替换后的 daemon 脚本里没有预期的版本赋值'
+if ($daemonText -notmatch 'GetVersionInfo') {
+    Fail ('src\daemon\DshLauncherDaemon.ps1 必须从 exe 自身读版本（找不到 GetVersionInfo）')
 }
 $destDaemonDir = Join-Path $OutDir 'daemon'
 if (-not (Test-Path -LiteralPath $destDaemonDir -PathType Container)) {
@@ -519,34 +527,33 @@ if (-not (Test-Path -LiteralPath $destDaemonDir -PathType Container)) {
 }
 $destDaemonPs1 = Join-Path $destDaemonDir 'DshLauncherDaemon.ps1'
 # .ps1 必须 UTF-8 带 BOM（PowerShell 5.1 读中文必须有 BOM）；行尾沿用源码的 CRLF。
-[System.IO.File]::WriteAllText($destDaemonPs1, $daemonInjected, (New-Object System.Text.UTF8Encoding($true)))
-Write-Ok ('daemon 脚本副本: ' + $destDaemonPs1 + ' -> ' + $ver)
-if ($sourceDaemonVersion -ne $ver) {
-    Write-Skip ('daemon exe 内嵌的是源码版本 ' + $sourceDaemonVersion + '，与清单版本 ' + $ver + ' 不同；' +
-                '本脚本不重编译，要更新 exe 请重跑 src\daemon\build.cmd')
-}
+[System.IO.File]::WriteAllText($destDaemonPs1, $daemonText, (New-Object System.Text.UTF8Encoding($true)))
+Write-Ok ('daemon 脚本副本: ' + $destDaemonPs1 + '（版本由 exe 自身提供）')
 
-# 7b. 托盘：复制 src\launcher\build.cmd 到 release-meta，替换其中的 set VERSION=（4 段）。
+# 7b. 托盘：把 src\launcher\build.cmd 复制到 release-meta，并记下本次构建用的版本。
+#
+#     版本号**不再替换进脚本**：build.cmd 自己会从 build\version.json 读，
+#     替换会把它那几行读 JSON 的代码弄坏。release-meta 里这份副本的用途是
+#     「事后能看出这次发布是用哪个版本构建的」，所以版本写进文件头注释即可。
 $srcTrayCmd = Join-Path $RepoRoot 'src\launcher\build.cmd'
 if (-not (Test-Path -LiteralPath $srcTrayCmd -PathType Leaf)) {
     Fail ('找不到托盘构建脚本: ' + $srcTrayCmd)
 }
 $trayText = [System.IO.File]::ReadAllText($srcTrayCmd, [System.Text.Encoding]::UTF8)
-$trayPattern = '(?m)^set VERSION=.*$'
-if ([regex]::Matches($trayText, $trayPattern).Count -ne 1) {
-    Fail 'src\launcher\build.cmd 里应当恰好有一行 set VERSION='
+if ($trayText -notmatch 'version\.json') {
+    Fail 'src\launcher\build.cmd 必须从 build\version.json 读版本（找不到 version.json 引用）'
 }
-$trayInjected = [regex]::Replace($trayText, $trayPattern, ('set VERSION=' + $fourPart))
-$trayHeader = 'rem Generated by build\Build-Release.ps1 -- version injected from build\components.json.' + "`r`n" +
-              'rem To rebuild the tray with this version, run src\launcher\build.cmd after syncing its set VERSION line.' + "`r`n"
+$trayHeader = 'rem Generated by build\Build-Release.ps1 -- built as version ' + $fourPart +
+              ' from build\version.json.' + "`r`n" +
+              'rem This is a record of the build, not the build script: run src\launcher\build.cmd to rebuild.' + "`r`n"
 $trayOut = Join-Path $metaDir 'tray-build.cmd'
 # .cmd 必须纯 ASCII、CRLF；UTF8Encoding($false) 不写 BOM。
-[System.IO.File]::WriteAllText($trayOut, ($trayHeader + $trayInjected), (New-Object System.Text.UTF8Encoding($false)))
+[System.IO.File]::WriteAllText($trayOut, ($trayHeader + $trayText), (New-Object System.Text.UTF8Encoding($false)))
 $trayBytes = [System.IO.File]::ReadAllBytes($trayOut)
 foreach ($b in $trayBytes) {
     if ($b -gt 127) { Fail ('release-meta\tray-build.cmd 必须纯 ASCII（发现字节 ' + $b + '）') }
 }
-Write-Ok ('托盘构建副本: ' + $trayOut + ' -> VERSION=' + $fourPart)
+Write-Ok ('托盘构建副本: ' + $trayOut + '（构建版本 ' + $fourPart + '）')
 
 # 7c. version.txt：给 B3 的 .iss 生成器读，内容就是清单版本（3 段）。
 $versionTxt = Join-Path $metaDir 'version.txt'
@@ -602,8 +609,8 @@ $issManifest = $manifest
 if ($SkipPlugins) {
     $kept = @($manifest.components | Where-Object { [string]$_.id -ne 'plugins' })
     $issManifest = [PSCustomObject]@{
-        version    = $manifest.version
-        appId      = $manifest.appId
+        version    = $verMeta.version
+        appId      = $verMeta.appId
         components = $kept
     }
 }

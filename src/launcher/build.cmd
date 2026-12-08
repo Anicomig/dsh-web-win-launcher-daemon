@@ -32,11 +32,22 @@ if not exist "%CSC%" (
 if not exist "%OUT%" mkdir "%OUT%"
 
 rem --- version ---
-rem One place for the number, so file properties, the daemon banner and the
-rem release tag cannot drift apart. Bump here together with the daemon script.
-set VERSION=0.4.0.0
+rem Single source of truth is build\version.json (NOT a literal in this file).
+rem Same reading pattern as src\confighost\build.cmd so all three components
+rem agree by construction rather than by discipline.
+rem Two levels up is the repo root (this file lives in <repo>\src\launcher).
+set MANIFEST=%ROOT%\..\..\build\version.json
+set VERSION=
+for /f "usebackq delims=" %%v in (`powershell -NoProfile -Command "(Get-Content -Raw '%MANIFEST%' | ConvertFrom-Json).version"`) do set VERSION=%%v
+if "%VERSION%"=="" (
+  echo BUILD FAILED - cannot read version from "%MANIFEST%" 1>&2
+  exit /b 1
+)
+rem csc's version resource needs four numeric parts; pad a short version with .0
+set VERSION4=%VERSION%
+for /f "tokens=1-4 delims=." %%a in ("%VERSION%.0.0.0") do set VERSION4=%%a.%%b.%%c.%%d
 rem Split into the four numeric parts csc's /win32res-adjacent attributes need.
-for /f "tokens=1-4 delims=." %%a in ("%VERSION%") do (
+for /f "tokens=1-4 delims=." %%a in ("%VERSION4%") do (
   set V_MAJOR=%%a
   set V_MINOR=%%b
   set V_BUILD=%%c
@@ -52,9 +63,9 @@ rem AssemblyInfo.cs would do, without adding a file the build has to keep in syn
   echo [assembly: AssemblyDescription^("Tray for the DSH Web Launcher Daemon"^)]
   echo [assembly: AssemblyProduct^("DshLauncher"^)]
   echo [assembly: AssemblyCompany^(""^)]
-  echo [assembly: AssemblyVersion^("%VERSION%"^)]
-  echo [assembly: AssemblyFileVersion^("%VERSION%"^)]
-  echo [assembly: AssemblyInformationalVersion^("%VERSION%"^)]
+  echo [assembly: AssemblyVersion^("%VERSION4%"^)]
+  echo [assembly: AssemblyFileVersion^("%VERSION4%"^)]
+  echo [assembly: AssemblyInformationalVersion^("%VERSION4%"^)]
 )
 
 rem --- compile ---

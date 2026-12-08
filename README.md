@@ -333,7 +333,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File build\Build-Release.ps1
 它按 `build\components.json` 组装发行树（`dist\release\`）、生成
 `build\installer\DshLauncher.iss`、调用 `tools\innosetup\ISCC.exe`，
 最后产出 **`dist\installer\Install.exe`**。版本号的唯一来源是
-`build\components.json` 的 `version`（`-Version` 可临时覆盖）。
+`build\version.json` 的 `version`（`-Version` 可临时覆盖）。
 
 常用开关：`-Out <目录>`、`-Version <v>`、`-SkipPlugins`、
 `-EmitIssOnly`（只重新生成 `.iss`）、`-CheckIss`（校验仓库里的 `.iss` 与生成结果逐字节一致）。
@@ -383,7 +383,7 @@ node --test src\tools\test-page-logic.mjs                # 16 条
 
 ## 版本
 
-当前版本：**v0.3.0**，唯一来源是 `build\components.json` 的 `version`。
+当前版本：**v0.4.0**，唯一来源是 `build\version.json` 的 `version`。
 
 | 组件 | 版本 | 在哪看 |
 |---|---|---|

@@ -10,7 +10,7 @@
 Windows 上的「DSH Web Launcher」：一个托盘程序 + 一个守护进程 + 一个配置窗口，
 用来在本地跑 `dsh web`（一个 node 服务）。带一个 Inno Setup 打包的安装器。
 
-**当前版本**：0.3.0（唯一来源是 `build/components.json` 的 `version`）
+**当前版本**：0.4.0（唯一来源是 `build/version.json` 的 `version`）
 
 ---
 
@@ -61,11 +61,23 @@ powershell -NoProfile -ExecutionPolicy Bypass -File build\Build-Release.ps1 -Che
 
 # 工具链体检（dotnet / csc / ps2exe / iscc / 完整性标签 / uninstall.exe 是否过期）
 powershell -NoProfile -ExecutionPolicy Bypass -File build\Check-Toolchain.ps1
+
+# 改版本号（唯一入口）：只改 version.json；加 -Build 则连四条构建链一起跑
+powershell -NoProfile -ExecutionPolicy Bypass -File build\Bump-Version.ps1 -Version 0.5.0 -Build
 ```
 
-**`build\installer\DshLauncher.iss` 是生成物但必须提交。** 唯一真相是
-`build\components.json`；两个手写片段是 `messages.iss` 与 `code.iss`。
-改了清单或片段 → 重新 `-EmitIssOnly` → 提交生成的 `.iss`。
+**`build\installer\DshLauncher.iss` 是生成物但必须提交。** 两个手写片段是
+`messages.iss` 与 `code.iss`。改了组件清单、版本文件或片段 →
+重新 `-EmitIssOnly` → 提交生成的 `.iss`。
+
+**两份 JSON，职责不同**：
+
+| 文件 | 内容 | 什么时候改 |
+|---|---|---|
+| `build\version.json` | `version` / `appId` / `productName` / `publisher` | 发版时（用 `Bump-Version.ps1`） |
+| `build\components.json` | 4 个组件的 id / name / source / runtime 清单 | 增删组件时 |
+
+版本号**不在** `components.json` 里。分开是为了：加组件不碰版本文件，发版不碰组件清单。
 
 ---
 
@@ -195,7 +207,8 @@ src\shared\       PathResolver.cs（14 个路径字段的唯一 C# 实现）
 src\tools\        pathprobe\（跨语言路径探针）、test-page-logic.mjs
 src\uninstaller\  uninstall.exe 的薄载体（不承担业务逻辑）
 scripts\          Install / Fixed / Initialization / Uninstall / Migrate / _Common.ps1 + 4 个 .cmd + tests\
-build\            components.json（唯一真相）、Build-Release.ps1、Check-Toolchain.ps1、installer\
+build\            version.json（版本真相）、components.json（组件清单）、Build-Release.ps1、
+                  Bump-Version.ps1、Check-Toolchain.ps1、installer\
 docs\             使用文档与计划（superpowers\plans\interfaces.md 是接口主表）
 dist\             构建产物（gitignored）
 tools\            第三方工具链（gitignored，注意 .gitignore 里锚定成 /tools/）
@@ -227,7 +240,7 @@ tools\            第三方工具链（gitignored，注意 .gitignore 里锚定�
 1. 四条测试套件全绿（数字要对得上上面的基线，或你在记录里说清了为什么变了）
 2. 改了二进制源码 → 重新编译并**用新产物验证**
 3. 改了 `_Common.ps1` / `Uninstall.ps1` → 重建 `uninstall.exe`
-4. 改了 `components.json` 或 `installer\*.iss` 片段 → `-EmitIssOnly` 并提交生成的 `.iss`
+4. 改了 `components.json` / `version.json` / `installer\*.iss` 片段 → `-EmitIssOnly` 并提交生成的 `.iss`
 5. 改完 `.ps1` → 检查 BOM
 6. 在 `docs\superpowers\plans\interfaces.md` §2 补一条记录（签名、实测值、踩到的坑）
 

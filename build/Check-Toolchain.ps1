@@ -109,6 +109,34 @@ if ($label -and ($label -ne 'Medium') -and ($label -ne 'High')) {
     Write-Ok 'integrity' ("{0} ({1})" -f $(if ($label) { $label } else { 'unknown' }), $RepoRoot)
 }
 
+# --- uninstall.exe 是否过期 ---
+#
+# uninstall.exe 把 scripts\Uninstall.ps1 与 _Common.ps1 **内嵌**进二进制。
+# 改了那两个脚本却忘记重编载体，装出来的卸载器跑的还是旧逻辑 ——
+# 而且不会有任何报错（本项目已经踩过一次）。
+# 判据：产物的修改时间早于任一被内嵌脚本的修改时间 -> 过期。
+$uninstExe = Join-Path $RepoRoot 'dist\release\uninstall.exe'
+$uninstSrc = @(
+    (Join-Path $RepoRoot 'scripts\Uninstall.ps1'),
+    (Join-Path $RepoRoot 'scripts\_Common.ps1')
+)
+if (Test-Path -LiteralPath $uninstExe) {
+    $exeTime = (Get-Item -LiteralPath $uninstExe).LastWriteTimeUtc
+    $stale = @()
+    foreach ($s in $uninstSrc) {
+        if ((Test-Path -LiteralPath $s) -and (Get-Item -LiteralPath $s).LastWriteTimeUtc -gt $exeTime) {
+            $stale += (Split-Path -Leaf $s)
+        }
+    }
+    if ($stale.Count -gt 0) {
+        Write-Missing 'uninstall.exe' ("产物比内嵌脚本旧（{0} 已改），跑的是旧卸载逻辑。修复: dotnet publish src\uninstaller\DshLauncherUninstaller.csproj -c Release -o dist\release\_uninst_tmp 然后拷出 uninstall.exe" -f ($stale -join ', '))
+    } else {
+        Write-Ok 'uninstall.exe' ("{0:N1} MB，内嵌脚本是最新的" -f ((Get-Item -LiteralPath $uninstExe).Length / 1MB))
+    }
+} else {
+    Write-Ok 'uninstall.exe' '尚未构建（B3 的 A4 会产出）'
+}
+
 # 一次报全：有任一缺失才以 1 退出
 if ($missing.Count -gt 0) {
     exit 1

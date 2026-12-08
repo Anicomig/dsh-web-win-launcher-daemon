@@ -34,7 +34,7 @@ if not exist "%OUT%" mkdir "%OUT%"
 rem --- version ---
 rem One place for the number, so file properties, the daemon banner and the
 rem release tag cannot drift apart. Bump here together with the daemon script.
-set VERSION=0.3.0.0
+set VERSION=0.4.0.0
 rem Split into the four numeric parts csc's /win32res-adjacent attributes need.
 for /f "tokens=1-4 delims=." %%a in ("%VERSION%") do (
   set V_MAJOR=%%a

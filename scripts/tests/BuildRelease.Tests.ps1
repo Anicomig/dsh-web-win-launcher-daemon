@@ -34,7 +34,7 @@ try { $m = $manifestRaw | ConvertFrom-Json } catch { }
 Assert-True ($null -ne $m) 'components.json 必须是合法 JSON'
 if ($null -eq $m) { return }
 
-Assert-Equal '0.3.0' ([string]$m.version) '清单 version 必须是当前版本 0.3.0'
+Assert-Equal '0.4.0' ([string]$m.version) '清单 version 必须是当前版本 0.4.0'
 Assert-Equal '{D5A7E2C1-4B93-4F08-9E6D-3A1B7C5D8E24}' ([string]$m.appId) '清单 appId 必须是固定的 GUID（Inno 靠它识别已安装）'
 
 $comps = @($m.components)
@@ -144,13 +144,13 @@ try {
     $verFile = Join-Path $metaDir 'version.txt'
     Assert-True (Test-Path -LiteralPath $verFile) '必须产出 release-meta\version.txt'
     if (Test-Path -LiteralPath $verFile) {
-        Assert-Equal '0.3.0' (Get-Content -LiteralPath $verFile -Raw).Trim() 'version.txt 必须等于 manifest 版本'
+        Assert-Equal '0.4.0' (Get-Content -LiteralPath $verFile -Raw).Trim() 'version.txt 必须等于 manifest 版本'
     }
     $trayBuild = Join-Path $metaDir 'tray-build.cmd'
     Assert-True (Test-Path -LiteralPath $trayBuild) '必须产出 release-meta\tray-build.cmd'
     if (Test-Path -LiteralPath $trayBuild) {
         $trayRaw = Get-Content -LiteralPath $trayBuild -Raw
-        Assert-Contains $trayRaw 'set VERSION=0.3.0.0' 'tray-build.cmd 必须含 4 段版本号'
+        Assert-Contains $trayRaw 'set VERSION=0.4.0.0' 'tray-build.cmd 必须含 4 段版本号'
         # .cmd 必须纯 ASCII（Global Constraints）
         $trayBytes = [System.IO.File]::ReadAllBytes($trayBuild)
         $hasHigh = $false
@@ -161,12 +161,12 @@ try {
     # daemon 版本注入：发行树里的脚本副本必须带清单版本
     $relDaemonPs1 = Join-Path $out 'daemon\DshLauncherDaemon.ps1'
     if (Test-Path -LiteralPath $relDaemonPs1) {
-        Assert-Contains (Get-Content -LiteralPath $relDaemonPs1 -Raw) "`$script:DAEMON_VERSION = '0.3.0'" `
+        Assert-Contains (Get-Content -LiteralPath $relDaemonPs1 -Raw) "`$script:DAEMON_VERSION = '0.4.0'" `
             '发行树的 daemon 脚本副本必须带 manifest 版本'
     }
 
     # -----------------------------------------------------------------------
-    # 版本注入不得改源码树：用 -Version 9.9.9 再组装一次，源码树必须仍是 0.3.0
+    # 版本注入不得改源码树：用 -Version 9.9.9 再组装一次，源码树必须仍是 0.4.0
     # -----------------------------------------------------------------------
     # 单独的父目录，否则两棵树的 release-meta 会互相覆盖
     $out2 = Join-Path $tmpRoot 'v2\release'
@@ -184,7 +184,7 @@ try {
         Assert-Contains (Get-Content -LiteralPath $trayBuildV2 -Raw) 'set VERSION=9.9.9.0' '-Version 必须注入托盘 4 段版本号'
     }
     $srcDaemonPs1 = Join-Path $repo 'src\daemon\DshLauncherDaemon.ps1'
-    Assert-Contains (Get-Content -LiteralPath $srcDaemonPs1 -Raw) "`$script:DAEMON_VERSION = '0.3.0'" `
+    Assert-Contains (Get-Content -LiteralPath $srcDaemonPs1 -Raw) "`$script:DAEMON_VERSION = '0.4.0'" `
         '版本注入不得改动源码树的 daemon 脚本'
 } finally {
     Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue

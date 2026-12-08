@@ -9,7 +9,7 @@
 ; ============================================================================
 
 #define AppName "DSH Web Launcher"
-#define AppVersion "0.3.0"
+#define AppVersion "0.4.0"
 #define AppId "D5A7E2C1-4B93-4F08-9E6D-3A1B7C5D8E24"
 #define PayloadRoot "..\..\dist\release"
 

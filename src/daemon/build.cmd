@@ -5,7 +5,7 @@ if "%ROOT:~-1%"=="\" set ROOT=%ROOT:~0,-1%
 set OUT=%ROOT%\..\..\dist\dev-install\daemon
 set SRC=%ROOT%\DshLauncherDaemon.ps1
 set EXE=%OUT%\DshLauncherDaemon.exe
-set VERSION=0.3.0
+set VERSION=0.4.0
 
 rem Optional override: build.cmd -Out <dir>
 if /i "%~1"=="-Out" if not "%~2"=="" set OUT=%~2

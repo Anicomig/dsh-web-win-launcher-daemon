@@ -827,7 +827,8 @@ namespace DshLauncher.Tray
         // Stops both the daemon and dsh web but KEEPS this tray running, so both
         // can be started again from the same menu without relaunching anything.
         // Order matters: stop the daemon first, otherwise it would see the
-        // dsh web process disappear and restart it.
+        // dsh web process disappear and restart it. (StopDaemon asks politely and
+        // may take a few seconds, which makes that ordering matter more, not less.)
         private void OnStopAllKeepTray(object sender, EventArgs e)
         {
             CloseMenu();
@@ -855,12 +856,19 @@ namespace DshLauncher.Tray
             RaiseExit();
         }
 
-        // Full stop: dsh web, then the daemon, then this tray.
+        // Full stop: daemon first, THEN dsh web, then this tray.
+        //
+        // The order used to be the other way round (web, then daemon). That was
+        // harmless while StopDaemon killed instantly, but StopDaemon now asks the
+        // daemon to exit and may wait up to 5 seconds for it to comply. During
+        // that window the daemon keeps polling the port (every 2 seconds by
+        // default) and would relaunch the node process we just killed -- leaving
+        // an orphan behind. Removing the daemon first closes that window.
         private void OnExitAll(object sender, EventArgs e)
         {
             CloseMenu();
-            _daemon.StopDshWeb();
             _daemon.StopDaemon();
+            _daemon.StopDshWeb();
             RaiseExit();
         }
 
@@ -894,7 +902,12 @@ namespace DshLauncher.Tray
         {
             return message.IndexOf("失败", StringComparison.Ordinal) >= 0
                 || message.IndexOf("找不到", StringComparison.Ordinal) >= 0
-                || message.IndexOf("不存在", StringComparison.Ordinal) >= 0;
+                || message.IndexOf("不存在", StringComparison.Ordinal) >= 0
+                // "未响应" / "仍在运行" come from StopDaemonGracefully when the
+                // daemon ignored the exit request. Without these two, a failed
+                // shutdown would be reported as "已关闭 Daemon 及 dsh web".
+                || message.IndexOf("未响应", StringComparison.Ordinal) >= 0
+                || message.IndexOf("仍在运行", StringComparison.Ordinal) >= 0;
         }
 
         private static string Truncate(string text, int max)

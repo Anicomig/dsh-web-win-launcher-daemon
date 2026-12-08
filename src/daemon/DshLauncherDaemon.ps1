@@ -1,4 +1,4 @@
-# ========== DSH Launcher Daemon ==========
+﻿# ========== DSH Launcher Daemon ==========
 # DSH（DeepSeek Harness）Web 守护进程 - 自动监控、启动、崩溃重启 dsh web
 #
 # 守护目标：node.exe "<dsh>\lib\bin.js" web --host <host> --port <port> --no-open
@@ -284,6 +284,75 @@ function Write-Log {
     }
 }
 
+# ---- 礼貌退出 -------------------------------------------------------------
+#
+# 为什么需要：这个进程是 PS2EXE 编译的无控制台 exe，主循环是 while ($true)，
+# 没有任何输入通道。外部（托盘菜单、卸载脚本）只能 Kill —— 那样它来不及写完
+# 日志，调用方也无法区分「正常退出」和「被杀」。
+#
+# 实现要点（均在本机实测）：
+#   * 命名 EventWaitHandle 在 PS 5.1 与 PS2EXE 无控制台宿主里都可用。
+#   * 把 Start-Sleep 换成 WaitOne：信号到达时立刻返回，不用等满一个轮询周期
+#     （ACTIVE 状态的轮询间隔是 15 秒，否则用户会觉得「点了没反应」）。
+#   * 在函数里 exit 能终止整个 PS2EXE 宿主（实测退出码 0，后续语句不执行）。
+#   * 这段必须放在 Write-Log 定义之后：下面几处都要写日志。
+#
+# 事件名派生与 scripts\_Common.ps1 的 Get-ExitEventName、
+# src\shared\ExitSignalName.cs 的 ExitSignalName.For 必须逐字节一致。
+# 守护进程刻意不 dot-source _Common.ps1（它是独立产物，自带一份路径实现），
+# 所以这里内联一份；三份一致性由 ExitSignal.Tests.ps1 的跨语言 parity 与
+# DaemonPaths.Tests.ps1 的静态断言共同钉住。
+function Get-DaemonExitEventName {
+    param([string] $InstallRoot)
+
+    $normalized = $InstallRoot.TrimEnd('\').ToLowerInvariant()
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $digest = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($normalized))
+    } finally {
+        $sha.Dispose()
+    }
+    $suffix = -join ($digest[0..7] | ForEach-Object { $_.ToString('x2') })
+    return ('Local\DshLauncher.Daemon.Exit.{0}' -f $suffix)
+}
+
+$script:EXIT_EVENT = $null
+try {
+    $exitEventName = Get-DaemonExitEventName -InstallRoot $script:PATHS.InstallRoot
+    $script:EXIT_EVENT = New-Object System.Threading.EventWaitHandle(
+        $false, [System.Threading.EventResetMode]::AutoReset, $exitEventName)
+    Write-Log "Exit event ready: $exitEventName"
+} catch {
+    # 建不出来不致命：进程照常工作，只是不能被礼貌地请退。
+    $script:EXIT_EVENT = $null
+    Write-Log "Exit event unavailable: $($_.Exception.Message)"
+}
+
+function Stop-DaemonNow {
+    param([string] $Why)
+
+    Write-Log "=== exiting ($Why) ==="
+    if ($script:EXIT_EVENT) {
+        try { $script:EXIT_EVENT.Close() } catch { }
+        $script:EXIT_EVENT = $null
+    }
+    exit 0
+}
+
+# Start-Sleep 的替代：可被退出信号打断。
+# 没有事件对象时退化成普通 Start-Sleep，行为与改动前完全一致。
+function Wait-ExitOrSleep {
+    param([int] $Seconds)
+
+    if (-not $script:EXIT_EVENT) {
+        Start-Sleep -Seconds $Seconds
+        return
+    }
+    if ($script:EXIT_EVENT.WaitOne($Seconds * 1000)) {
+        Stop-DaemonNow 'graceful exit requested'
+    }
+}
+
 # Config sanity gate. Never enter the daemon loop with an incomplete config:
 # an empty config previously produced an unbounded launch loop.
 $script:CONFIG_PROBLEMS = @(Test-ConfigComplete)
@@ -502,14 +571,14 @@ function Test-CanRestart {
         $elapsed = ($now - $script:lastLaunchAt).TotalSeconds
         if ($elapsed -lt $CONFIG_LAUNCH_GRACE_SEC) {
             Write-Log "[GRACE] launched ${elapsed}s ago, holding until grace window ($CONFIG_LAUNCH_GRACE_SEC s) elapses"
-            Start-Sleep -Seconds $CONFIG_PORT_CHECK_INTERVAL
+            Wait-ExitOrSleep -Seconds $CONFIG_PORT_CHECK_INTERVAL
             return $false
         }
     }
     if ($script:consecFailures -gt 1) {
         $backoff = [Math]::Min([Math]::Pow(2, $script:consecFailures), $CONFIG_RESTART_BACKOFF_MAX_SEC)
         Write-Log "[BACKOFF] ${backoff}s after $($script:consecFailures) consecutive failed launches"
-        Start-Sleep -Seconds $backoff
+        Wait-ExitOrSleep -Seconds $backoff
     }
     return $true
 }
@@ -519,7 +588,7 @@ function Invoke-Launch {
     $ok = Start-DshWeb
     $script:lastLaunchAt = Get-Date
     if ($ok) {
-        Start-Sleep -Seconds $CONFIG_PROC_CHECK_INTERVAL
+        Wait-ExitOrSleep -Seconds $CONFIG_PROC_CHECK_INTERVAL
     } else {
         $script:consecFailures++
     }
@@ -547,7 +616,7 @@ while ($true) {
             $currentState = $script:STATE_ACTIVE
             $script:consecFailures = 0
             Write-Log "STATE: WAITING -> ACTIVE (port $CONFIG_PORT now listening)"
-            Start-Sleep -Seconds $CONFIG_DAEMON_PORT_ONLY_INTERVAL
+            Wait-ExitOrSleep -Seconds $CONFIG_DAEMON_PORT_ONLY_INTERVAL
             continue
         }
 
@@ -555,18 +624,18 @@ while ($true) {
         if ($script:lastLaunchAt) {
             $since = ((Get-Date) - $script:lastLaunchAt).TotalSeconds
             if ($since -lt [double]$CONFIG_LAUNCH_GRACE_SEC) {
-                Start-Sleep -Seconds $CONFIG_PORT_CHECK_INTERVAL
+                Wait-ExitOrSleep -Seconds $CONFIG_PORT_CHECK_INTERVAL
                 continue
             }
             if ($since -ge [double]$CONFIG_STARTUP_TIMEOUT_SEC) {
                 Write-Log "[WAITING] startup hard timeout ($([Math]::Round($since,1))s), forcing a fresh launch"
                 Invoke-Launch
-                if (-not $portListening) { Start-Sleep -Seconds $CONFIG_PORT_CHECK_INTERVAL }
+                if (-not $portListening) { Wait-ExitOrSleep -Seconds $CONFIG_PORT_CHECK_INTERVAL }
                 continue
             }
         }
 
-        Start-Sleep -Seconds $CONFIG_PORT_CHECK_INTERVAL
+        Wait-ExitOrSleep -Seconds $CONFIG_PORT_CHECK_INTERVAL
         $procCount = Get-DshWebProcessCount
 
         if ($procCount -eq 0) {
@@ -575,7 +644,7 @@ while ($true) {
         }
     } else {
         if ($portListening) {
-            Start-Sleep -Seconds $CONFIG_DAEMON_PORT_ONLY_INTERVAL
+            Wait-ExitOrSleep -Seconds $CONFIG_DAEMON_PORT_ONLY_INTERVAL
         } else {
             $currentState = $script:STATE_WAITING
             Write-Log "STATE: ACTIVE -> WAITING (port $CONFIG_PORT no longer listening)"

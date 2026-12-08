@@ -2379,3 +2379,81 @@ using (var marshal = new Form())          // 永不 Show()
 | 退出时日志 | `graceful exit requested via named event` → `Application.Run returned` → `=== clean exit ===`（完整，无截断） |
 
 **回归**：`dotnet test src\launcher\tests\Tray.Tests.csproj` → `失败: 0，通过: 32`。
+### C3 记录（托盘菜单改走优雅退出）
+
+**提交**：待填
+
+**`DaemonController` 的新接口**：
+
+```csharp
+public string StopDaemonGracefully(int waitMs);   // 只发信号，不杀
+public string StopDaemon();                        // 先礼貌（5 秒），超时才杀
+private string KillDaemonProcesses();              // 原 StopDaemon 的 Kill 主体，原样提取
+```
+
+**返回串前缀即契约**：`StopDaemon` 靠前缀判断要不要升级到强杀。
+
+| 前缀 | 含义 | `StopDaemon` 的行为 |
+|---|---|---|
+| `已结束` | 礼貌退出成功 | 直接返回 |
+| `守护进程未在运行` | 本来就没跑 | 直接返回 |
+| `守护进程没有响应退出请求（未创建退出事件），可能是旧版本` | `OpenExisting` 抛 `WaitHandleCannotBeOpenedException` | 升级强杀 |
+| `守护进程仍在运行（N 秒内未响应退出请求…）` | 超时 | 升级强杀 |
+| `结束守护进程失败: …` | 异常 | 升级强杀 |
+
+**`OpenExisting` 而不是 `new EventWaitHandle`**：后者会在请求方留下一个没人等待的 kernel 对象，而且会让"守护进程没在跑"看起来像"守护进程只是慢"。`OpenExisting` 抛 `WaitHandleCannotBeOpenedException` 才是准确的"没有这个事件"。
+
+**`IsErrorResult` 补了两个关键词**：`未响应`、`仍在运行`。不加的话，一次失败的关闭会被 `OnStopAllKeepTray` 报成"已关闭 Daemon 及 dsh web"，正好骗过用户。
+
+**`OnExitAll` 的顺序倒过来了**（原来是先 `StopDshWeb` 再 `StopDaemon`）：
+
+```
+改前：StopDshWeb() -> StopDaemon() -> RaiseExit()
+改后：StopDaemon() -> StopDshWeb() -> RaiseExit()
+```
+
+原因：`StopDaemon` 现在最多等 5 秒。这 5 秒里守护进程还在按 `CONFIG_PORT_CHECK_INTERVAL`（默认 2 秒）轮询端口，会把刚被关掉的 node 重新拉起来 —— 留下一个孤儿。先让守护进程消失，这个窗口就不存在了。
+
+`OnStopAllKeepTray` 的顺序本来就是 daemon 先，不用改，只更新了注释说明"礼貌退出让这个顺序更重要，而不是更不重要"。
+
+### C4 记录（守护进程侧接收端）
+
+**提交**：待填
+
+**新增函数**（`src/daemon/DshLauncherDaemon.ps1`，都放在 `function Write-Log` **之后**，因为要写日志）：
+
+| 函数 | 作用 |
+|---|---|
+| `Get-DaemonExitEventName -InstallRoot <string>` | 内联一份事件名派生 |
+| `Stop-DaemonNow -Why <string>` | 写 `=== exiting (<why>) ===`，关事件，`exit 0` |
+| `Wait-ExitOrSleep -Seconds <int>` | `Start-Sleep` 的可中断替代 |
+
+**8 处替换**（改前的行号）：
+
+| 改前行 | 所在位置 |
+|---|---|
+| 505 | `Test-CanRestart` 宽限窗 |
+| 512 | `Invoke-Launch` 退避 |
+| 522 | `Invoke-Launch` 成功后 |
+| 550 | 主循环 WAITING→ACTIVE |
+| 558 | 主循环 宽限窗 |
+| 564 | 主循环 硬超时后（条件内） |
+| 569 | 主循环 WAITING 轮询 |
+| 578 | 主循环 ACTIVE 空闲 |
+
+改完脚本里**只剩 1 处裸 `Start-Sleep`**，就在 `Wait-ExitOrSleep` 函数体内部（没有事件对象时的退化路径）。
+
+**为什么守护进程内联一份派生函数**：它刻意不 dot-source `scripts\_Common.ps1`（PS2EXE 产物是独立的，引入运行期依赖会破坏"组件缺失可降级"）。三份一致性由 C1 的跨语言 parity + C4 的静态断言共同钉住。
+
+**`-PrintPaths` 短路必须保持在事件创建之前**：那是纯查询路径（`-PrintPaths` 时只输出 JSON 就 `exit 0`），不该建 kernel 对象。现在的顺序是：`-PrintPaths` 短路 → 配置加载 → `Resolve-DaemonPaths` → `Write-Log` 定义 → 事件创建 → 主循环。
+
+**实测（dev 树）**：
+
+| 项 | 值 |
+|---|---|
+| 守护进程日志 | `Exit event ready: Local\DshLauncher.Daemon.Exit.705dd2d8812c6de2` |
+| PS 侧 `Get-ExitEventName` 算出 | `Local\DshLauncher.Daemon.Exit.705dd2d8812c6de2`（一致） |
+| 从外部 `Set()` 到进程消失 | **30 ms**（ACTIVE 状态的轮询间隔是 15 秒，所以这是真信号，不是自然超时） |
+| 退出时日志 | `=== exiting (graceful exit requested) ===`（完整） |
+
+**新增断言**：`DaemonPaths.Tests.ps1` +5 条（4 条静态存在性 + 1 条"只剩 1 处裸 Start-Sleep"）。基线 858 → 863。

@@ -16,6 +16,7 @@ namespace DshLauncher.Tray
     using System.IO;
     using System.Management;
     using System.Text.RegularExpressions;
+    using System.Threading;
 
     internal sealed class DaemonController
     {
@@ -252,11 +253,117 @@ namespace DshLauncher.Tray
         }
 
         /// <summary>
+        /// Asks every daemon process to exit on its own, waiting up to waitMs for
+        /// it to actually disappear. Never kills: the caller decides whether to
+        /// escalate (see StopDaemon).
+        ///
+        /// Returns a human-readable string whose PREFIX carries the meaning:
+        ///   "已结束" / "守护进程未在运行"  -> the daemon is gone, success
+        ///   anything else                  -> it is still running (or unknown)
+        /// StopDaemon relies on exactly that contract.
+        /// </summary>
+        public string StopDaemonGracefully(int waitMs)
+        {
+            Process[] procs = null;
+
+            try
+            {
+                procs = Process.GetProcessesByName(DaemonProcessName);
+                if (procs == null || procs.Length == 0)
+                {
+                    return "守护进程未在运行";
+                }
+
+                string eventName = null;
+
+                try
+                {
+                    TrayConfig cfg = _configProvider();
+                    eventName = LauncherPaths.ExitSignalName.For(cfg.Paths.InstallRoot, "Daemon");
+
+                    EventWaitHandle ev;
+                    try
+                    {
+                        // OpenExisting, deliberately NOT a new EventWaitHandle:
+                        // creating one here would leave a stray kernel object that
+                        // nobody waits on, and would make a missing daemon look
+                        // like a daemon that is merely slow to respond.
+                        ev = EventWaitHandle.OpenExisting(eventName);
+                    }
+                    catch (WaitHandleCannotBeOpenedException)
+                    {
+                        // The process exists but never created its exit event: an
+                        // older build, or one still in its startup path. Report it;
+                        // do not silently kill, the caller decides.
+                        return "守护进程没有响应退出请求（未创建退出事件），可能是旧版本";
+                    }
+
+                    using (ev)
+                    {
+                        ev.Set();
+                    }
+                }
+                finally
+                {
+                    DisposeAll(procs);
+                    procs = null;
+                }
+
+                int waited = 0;
+                while (waited < waitMs)
+                {
+                    Process[] left = Process.GetProcessesByName(DaemonProcessName);
+                    int remaining = left == null ? 0 : left.Length;
+                    DisposeAll(left);
+
+                    if (remaining == 0)
+                    {
+                        return "已结束守护进程（礼貌退出）";
+                    }
+
+                    Thread.Sleep(100);
+                    waited += 100;
+                }
+
+                return "守护进程仍在运行（" + (waitMs / 1000).ToString() +
+                       " 秒内未响应退出请求，事件 " + eventName + "）";
+            }
+            catch (Exception ex)
+            {
+                return "结束守护进程失败: " + ex.Message;
+            }
+            finally
+            {
+                DisposeAll(procs);
+            }
+        }
+
+        /// <summary>
+        /// Stops the daemon: ask politely first, kill only if that fails.
+        ///
+        /// Order matters. A killed daemon leaves its node child running; a daemon
+        /// that exits on request also leaves node running, but it gets to write
+        /// its shutdown line to the log first, which is what makes a post-mortem
+        /// possible.
+        /// </summary>
+        public string StopDaemon()
+        {
+            string polite = StopDaemonGracefully(5000);
+            if (polite.StartsWith("已结束") || polite.StartsWith("守护进程未在运行"))
+            {
+                return polite;
+            }
+
+            // Escalation: the daemon ignored (or could not receive) the request.
+            return polite + "；已改为强制结束：" + KillDaemonProcesses();
+        }
+
+        /// <summary>
         /// Kills every process named DaemonProcessName and reports the outcome.
         /// Processes that cannot be killed (typically because the daemon runs at
         /// a higher integrity level) are counted and reported, not thrown.
         /// </summary>
-        public string StopDaemon()
+        private string KillDaemonProcesses()
         {
             Process[] procs = null;
 

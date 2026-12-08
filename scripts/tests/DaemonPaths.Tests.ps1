@@ -159,3 +159,18 @@ try {
     }
     Remove-TestDir $__dshTmp
 }
+# ── 礼貌退出（C4）────────────────────────────────────────────────────────
+# 这一组是静态断言：守护进程是 PS2EXE 编出来的独立产物，跑它需要真配置，
+# 不适合在单测里起进程。真正的时间验证在计划 C4 Step 6 手工做过（30 ms）。
+$__dshDaemonText = [System.IO.File]::ReadAllText($__dshDaemon, [System.Text.Encoding]::UTF8)
+
+Assert-Contains $__dshDaemonText 'function Wait-ExitOrSleep' '守护进程必须提供 Wait-ExitOrSleep'
+Assert-Contains $__dshDaemonText 'function Stop-DaemonNow'   '守护进程必须提供 Stop-DaemonNow'
+Assert-Contains $__dshDaemonText 'Get-DaemonExitEventName'   '守护进程必须自己派生退出事件名'
+Assert-Contains $__dshDaemonText 'DshLauncher.Daemon.Exit.'  '守护进程的事件名前缀必须与托盘侧一致'
+
+# 主循环里不许再有裸 Start-Sleep —— 否则信号要等满一个轮询周期才生效
+# （ACTIVE 状态是 15 秒，用户会觉得「点了没反应」）。
+# 只允许 Wait-ExitOrSleep 函数体内部那一处退化用的 Start-Sleep。
+$__dshBareSleeps = @([regex]::Matches($__dshDaemonText, '(?m)^\s*Start-Sleep\s'))
+Assert-Equal 1 $__dshBareSleeps.Count '除 Wait-ExitOrSleep 内部外不得有裸 Start-Sleep'

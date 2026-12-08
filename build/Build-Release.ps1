@@ -34,7 +34,13 @@
 param(
     [string] $Out = '',
     [string] $Version = '',
-    [switch] $SkipPlugins
+    [switch] $SkipPlugins,
+    # 只生成 build\installer\DshLauncher.iss 然后退出：
+    # 不组装发行树、不调用 iscc。用来在改完生成规则后刷新并提交 .iss。
+    [switch] $EmitIssOnly,
+    # 生成到临时文件，与仓库里已提交的 .iss 逐字节比较。
+    # 一致 -> 打印 ISS OK 并 exit 0；不一致 -> 打印第一处差异并 exit 1。
+    [switch] $CheckIss
 )
 
 $ErrorActionPreference = 'Stop'
@@ -72,6 +78,168 @@ function Resolve-RepoRelative {
     param([string] $Path)
     if ([System.IO.Path]::IsPathRooted($Path)) { return [System.IO.Path]::GetFullPath($Path) }
     return [System.IO.Path]::GetFullPath((Join-Path $RepoRoot $Path))
+}
+
+# ---------------------------------------------------------------------------
+# Inno 脚本生成器
+#
+# 生成的 .iss 是 build\components.json 的**纯函数**（加上两个手写片段文件）。
+# 所以里面不得出现任何与本机路径、payload 大小、插件是否已 clone 有关的字面量 ——
+# 否则 -CheckIss 的逐字节比较会随机器而变。
+#
+# 段落顺序固定：
+#   [Setup] [Types] [Components] [Tasks] [Files] [Icons] [Registry] [Run]
+#   [Languages] [CustomMessages] [Code]
+# ---------------------------------------------------------------------------
+function New-InnoScript {
+    param(
+        [Parameter(Mandatory=$true)] $Manifest,
+        [Parameter(Mandatory=$true)][string] $OutFile
+    )
+
+    $nl = "`r`n"
+    $sb = New-Object System.Text.StringBuilder
+
+    function Add([string] $s) { [void]$sb.Append($s + $script:__nl) }
+
+    $script:__nl = $nl
+
+    # appId 的花括号必须剥掉：#define 里存裸 GUID，[Setup] 里用 {{{#AppId}}} 转义。
+    $appIdRaw = [string] $Manifest.appId
+    $appId = $appIdRaw.Trim()
+    if ($appId.StartsWith('{')) { $appId = $appId.Substring(1) }
+    if ($appId.EndsWith('}')) { $appId = $appId.Substring(0, $appId.Length - 1) }
+    $appVer = [string] $Manifest.version
+
+    # --- 文件头 ---
+    Add '; ============================================================================'
+    Add ';  DshLauncher.iss —— 本文件是**生成物，勿手改**'
+    Add ';'
+    Add ';  生成: powershell -NoProfile -ExecutionPolicy Bypass -File build\Build-Release.ps1 -EmitIssOnly'
+    Add ';  校验: powershell -NoProfile -ExecutionPolicy Bypass -File build\Build-Release.ps1 -CheckIss'
+    Add ';'
+    Add ';  唯一真相是 build\components.json；两个手写片段是'
+    Add ';  build\installer\messages.iss 与 build\installer\code.iss。'
+    Add '; ============================================================================'
+    Add ''
+    Add ('#define AppName "DSH Web Launcher"')
+    Add ('#define AppVersion "' + $appVer + '"')
+    Add ('#define AppId "' + $appId + '"')
+    Add '#define PayloadRoot "..\..\dist\release"'
+    Add ''
+
+    # --- [Setup] ---
+    Add '[Setup]'
+    Add 'AppName={#AppName}'
+    Add 'AppVersion={#AppVersion}'
+    Add 'AppId={{{#AppId}}}'
+    Add 'DefaultDirName={localappdata}\Programs\DshLauncher'
+    Add 'DefaultGroupName={#AppName}'
+    Add 'PrivilegesRequired=lowest'
+    Add 'Uninstallable=no'
+    Add 'CreateUninstallRegKey=no'
+    Add 'OutputBaseFilename=Install'
+    Add 'OutputDir=..\..\dist\installer'
+    Add 'Compression=lzma2'
+    Add 'SolidCompression=no'
+    Add 'WizardStyle=modern'
+    Add 'ArchitecturesAllowed=x64compatible'
+    Add 'CloseApplications=yes'
+    Add 'VersionInfoVersion={#AppVersion}'
+    Add 'VersionInfoProductVersion={#AppVersion}'
+    Add 'VersionInfoDescription={#AppName} 安装程序'
+    Add ''
+
+    # --- [Languages]（必须在 [CustomMessages] 之前；zhName 前缀靠它生效）---
+    Add '[Languages]'
+    Add 'Name: "zhName"; MessagesFile: "compiler:Languages\ChineseSimplified.isl"'
+    Add ''
+
+    # --- [Types] ---
+    Add '[Types]'
+    Add 'Name: "standard"; Description: "标准安装（启动托盘 + 配置窗口 + 守护进程）"'
+    Add 'Name: "full"; Description: "完整安装（额外包含 DSH 插件）"'
+    Add 'Name: "custom"; Description: "自定义"; Flags: iscustom'
+    Add ''
+
+    # --- [Components]：按 manifest 顺序，一个组件一条 ---
+    Add '[Components]'
+    foreach ($c in @($Manifest.components)) {
+        $id = [string] $c.id
+        $name = [string] $c.name
+        # defaultSelected=true -> standard + full；false -> 只在 full 里（默认不勾）
+        $types = if ($c.defaultSelected) { 'standard full' } else { 'full' }
+        Add ('Name: "' + $id + '"; Description: "' + $name + '"; Types: ' + $types)
+    }
+    Add ''
+
+    # --- [Tasks] ---
+    Add '[Tasks]'
+    Add 'Name: "startmenu";   Description: "创建开始菜单快捷方式"; GroupDescription: "附加图标:"'
+    Add 'Name: "desktopicon"; Description: "创建桌面快捷方式";   GroupDescription: "附加图标:"; Flags: unchecked'
+    Add ''
+
+    # --- [Files] ---
+    Add '[Files]'
+    foreach ($c in @($Manifest.components)) {
+        $id = [string] $c.id
+        Add ('Source: "{#PayloadRoot}\' + $id + '\*"; DestDir: "{app}\' + $id + '"; Components: ' + $id + '; Flags: ignoreversion recursesubdirs createallsubdirs')
+    }
+    Add 'Source: "{#PayloadRoot}\uninstall.exe"; DestDir: "{app}"; Flags: ignoreversion'
+    Add '; 内嵌脚本：装到 {tmp} 供 [Run] 执行，装完即删 —— 安装根里不留 scripts\'
+    Add 'Source: "..\..\scripts\Install.ps1";  DestDir: "{tmp}"; Flags: ignoreversion deleteafterinstall'
+    Add 'Source: "..\..\scripts\_Common.ps1"; DestDir: "{tmp}"; Flags: ignoreversion deleteafterinstall'
+    Add 'Source: "..\..\scripts\Migrate.ps1";  DestDir: "{tmp}"; Flags: ignoreversion deleteafterinstall'
+    Add ''
+
+    # --- [Icons]：只建开始菜单与桌面；安装根里的 .lnk 由 Install.ps1 建 ---
+    Add '[Icons]'
+    Add 'Name: "{group}\启动托盘";   Filename: "{app}\launcher\DshLauncher.exe";     WorkingDir: "{app}"; Components: launcher;   Tasks: startmenu'
+    Add 'Name: "{group}\配置窗口";   Filename: "{app}\confighost\DshConfigHost.exe"; WorkingDir: "{app}"; Components: confighost; Tasks: startmenu'
+    Add 'Name: "{group}\守护进程";   Filename: "{app}\daemon\DshLauncherDaemon.exe"; WorkingDir: "{app}"; Components: daemon;     Tasks: startmenu'
+    Add 'Name: "{group}\卸载";       Filename: "{app}\uninstall.exe";                WorkingDir: "{app}";                       Tasks: startmenu'
+    Add 'Name: "{autodesktop}\DSH Web Launcher"; Filename: "{app}\launcher\DshLauncher.exe"; WorkingDir: "{app}"; Components: launcher; Tasks: desktopicon'
+    Add ''
+
+    # --- [Registry]：我们自己的「程序和功能」条目 ---
+    Add '[Registry]'
+    Add 'Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}}_is1"; ValueType: string; ValueName: "DisplayName"; ValueData: "{#AppName}"; Flags: uninsdeletekeyifempty'
+    Add 'Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}}_is1"; ValueType: string; ValueName: "DisplayIcon"; ValueData: "{app}\uninstall.exe"; Flags: uninsdeletekeyifempty'
+    Add 'Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}}_is1"; ValueType: string; ValueName: "InstallLocation"; ValueData: "{app}"; Flags: uninsdeletekeyifempty'
+    Add 'Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}}_is1"; ValueType: string; ValueName: "Publisher"; ValueData: "DSH"; Flags: uninsdeletekeyifempty'
+    Add 'Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}}_is1"; ValueType: string; ValueName: "DisplayVersion"; ValueData: "{#AppVersion}"; Flags: uninsdeletekeyifempty'
+    Add 'Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}}_is1"; ValueType: string; ValueName: "UninstallString"; ValueData: """{app}\uninstall.exe"""; Flags: uninsdeletekeyifempty'
+    Add 'Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}}_is1"; ValueType: dword;  ValueName: "NoModify"; ValueData: "1"; Flags: uninsdeletekeyifempty'
+    Add 'Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Uninstall\{{{#AppId}}}_is1"; ValueType: dword;  ValueName: "NoRepair"; ValueData: "1"; Flags: uninsdeletekeyifempty'
+    Add ''
+
+    # --- [Run] ---
+    # 注意：这里**不用** [Run]，改用 [Code] 的 CurStepChanged 里 Exec()，
+    # 因为 Inno 的 [Run] 忽略被调程序的退出码 —— 初始化失败会被静默吞掉。
+    # 见 code.iss 末尾的 RunInitialization。
+    Add '; 初始化由 [Code] 的 RunInitialization 执行（[Run] 拿不到退出码，会静默吞掉失败）'
+    Add ''
+
+    # --- [CustomMessages]（手写片段）---
+    $msgPath = Join-Path $PSScriptRoot 'installer\messages.iss'
+    if (-not (Test-Path -LiteralPath $msgPath -PathType Leaf)) { Fail ('找不到手写片段: ' + $msgPath) }
+    Add '[CustomMessages]'
+    Add ([System.IO.File]::ReadAllText($msgPath, [System.Text.Encoding]::UTF8).TrimEnd())
+    Add ''
+
+    # --- [Code]（手写片段）---
+    $codePath = Join-Path $PSScriptRoot 'installer\code.iss'
+    if (-not (Test-Path -LiteralPath $codePath -PathType Leaf)) { Fail ('找不到手写片段: ' + $codePath) }
+    Add '[Code]'
+    Add ([System.IO.File]::ReadAllText($codePath, [System.Text.Encoding]::UTF8).TrimEnd())
+    Add ''
+
+    # 写 UTF-8 带 BOM + CRLF（Inno 的编译器接受 BOM；中文注释必须有 BOM 才不会乱码）
+    $text = $sb.ToString()
+    $dir = Split-Path -Parent $OutFile
+    if ($dir -and -not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Force -Path $dir | Out-Null }
+    [System.IO.File]::WriteAllText($OutFile, $text, (New-Object System.Text.UTF8Encoding($true)))
+    return $OutFile
 }
 
 # 从一组候选根目录里找条目并复制到 $DestDir。目录条目（以 / 结尾）按递归复制处理。
@@ -134,6 +302,64 @@ $verParts = @($ver.Split('.'))
 while ($verParts.Count -lt 4) { $verParts += '0' }
 $fourPart = ($verParts[0..3] -join '.')
 Write-Ok ('版本号: ' + $ver + '（托盘用 4 段: ' + $fourPart + '）')
+
+# ---------------------------------------------------------------------------
+# 2b. -EmitIssOnly / -CheckIss：只碰 .iss，不组装发行树、不调用 iscc
+# ---------------------------------------------------------------------------
+$issPath = Join-Path $PSScriptRoot 'installer\DshLauncher.iss'
+
+if ($EmitIssOnly) {
+    Write-Step '只生成 .iss'
+    $written = New-InnoScript -Manifest $manifest -OutFile $issPath
+    Write-Ok ('已生成: ' + $written)
+    exit 0
+}
+
+if ($CheckIss) {
+    Write-Step '校验 .iss 与仓库里的一致'
+    if (-not (Test-Path -LiteralPath $issPath -PathType Leaf)) {
+        Fail ('仓库里没有 .iss 可比较: ' + $issPath + '（先跑 -EmitIssOnly 生成并提交）')
+    }
+    $tmpIss = Join-Path ([System.IO.Path]::GetTempPath()) ('dsh-iss-check-' + [guid]::NewGuid().ToString('N') + '.iss')
+    try {
+        [void](New-InnoScript -Manifest $manifest -OutFile $tmpIss)
+
+        # 比较前把两侧换行统一成 CRLF，避免行尾差异造成假红。
+        function Read-Normalized([string] $p) {
+            $t = [System.IO.File]::ReadAllText($p, [System.Text.Encoding]::UTF8)
+            return ($t -replace "`r`n", "`n") -replace "`n", "`r`n"
+        }
+        $gen = Read-Normalized $tmpIss
+        $cur = Read-Normalized $issPath
+
+        if ($gen -ceq $cur) {
+            Write-Ok 'ISS OK'
+            exit 0
+        }
+
+        $gl = $gen -split "`r`n"
+        $cl = $cur -split "`r`n"
+        $max = [Math]::Max($gl.Count, $cl.Count)
+        for ($i = 0; $i -lt $max; $i++) {
+            $g = if ($i -lt $gl.Count) { $gl[$i] } else { '<无此行>' }
+            $c = if ($i -lt $cl.Count) { $cl[$i] } else { '<无此行>' }
+            if ($g -cne $c) {
+                Write-Host ''
+                Write-Host ('第一处差异在第 {0} 行：' -f ($i + 1)) -ForegroundColor Red
+                Write-Host ('  生成: ' + $g) -ForegroundColor Yellow
+                Write-Host ('  仓库: ' + $c) -ForegroundColor Yellow
+                Write-Host ''
+                Write-Host '生成的 .iss 与提交的不一致 —— 跑 -EmitIssOnly 重新生成并提交。' -ForegroundColor Red
+                exit 1
+            }
+        }
+        Write-Host '生成的 .iss 与提交的不一致（行数相同但内容不同）' -ForegroundColor Red
+        exit 1
+    }
+    finally {
+        if (Test-Path -LiteralPath $tmpIss) { Remove-Item -LiteralPath $tmpIss -Force -ErrorAction SilentlyContinue }
+    }
+}
 
 # ---------------------------------------------------------------------------
 # 3. 目标目录：解析 + 安全闸 + 清空
@@ -342,6 +568,60 @@ foreach ($forbidden in @('data', 'scripts', 'autostart')) {
         Fail ('发行树不得含 ' + $forbidden + '\ 目录（interfaces.md §1 R1）: ' + $p)
     }
 }
+
+# ---------------------------------------------------------------------------
+# 9b. plugins\ 目录必须存在且有内容
+#     [Files] 里有一条 plugins\* 通配；submodule 未初始化时那个目录是空的，
+#     iscc 会因为匹配不到任何文件而编译失败。
+#
+#     但 -SkipPlugins 时**不该有** plugins\（那是"这次构建不含插件"的语义），
+#     所以那时也不该让 .iss 引用它 —— 由下面 9c 传给 New-InnoScript 的
+#     $issManifest 去掉 plugins 组件来处理。
+# ---------------------------------------------------------------------------
+$pluginsOut = Join-Path $OutDir 'plugins'
+if (-not $SkipPlugins) {
+    if (-not (Test-Path -LiteralPath $pluginsOut -PathType Container) -or
+        @(Get-ChildItem -LiteralPath $pluginsOut -Recurse -File -Force -ErrorAction SilentlyContinue).Count -eq 0) {
+        New-Item -ItemType Directory -Force -Path $pluginsOut | Out-Null
+        $note = '插件未随本次构建分发（git submodule 未初始化）。' + "`r`n" +
+                '要包含插件，请在源码树里执行 git submodule update --init --recursive 后重新构建。' + "`r`n"
+        [System.IO.File]::WriteAllText((Join-Path $pluginsOut 'README.txt'), $note, (New-Object System.Text.UTF8Encoding($false)))
+        Write-Skip 'plugins: submodule 未初始化，已放 README.txt 占位（否则 iscc 的 plugins\* 匹配不到文件）'
+    }
+}
+
+# ---------------------------------------------------------------------------
+# 9c. 生成 .iss 并调用 iscc 编译 Install.exe
+# ---------------------------------------------------------------------------
+Write-Step '生成 Inno 脚本'
+# -SkipPlugins 时从清单里去掉 plugins 组件，让 .iss 也不引用它。
+$issManifest = $manifest
+if ($SkipPlugins) {
+    $kept = @($manifest.components | Where-Object { [string]$_.id -ne 'plugins' })
+    $issManifest = [PSCustomObject]@{
+        version    = $manifest.version
+        appId      = $manifest.appId
+        components = $kept
+    }
+}
+[void](New-InnoScript -Manifest $issManifest -OutFile $issPath)
+Write-Ok ('已生成: ' + $issPath)
+
+$iscc = Join-Path $RepoRoot 'tools\innosetup\ISCC.exe'
+if (-not (Test-Path -LiteralPath $iscc -PathType Leaf)) {
+    Fail ('找不到 iscc: ' + $iscc + '（跑 build\Install-InnoSetup.ps1 或看 Check-Toolchain.ps1）')
+}
+
+Write-Step '编译 Install.exe'
+& $iscc $issPath
+if ($LASTEXITCODE -ne 0) {
+    Fail ('iscc 编译失败（退出码 ' + $LASTEXITCODE + '）')
+}
+$installer = Join-Path $RepoRoot 'dist\installer\Install.exe'
+if (-not (Test-Path -LiteralPath $installer -PathType Leaf)) {
+    Fail ('iscc 报告成功但没产出 ' + $installer)
+}
+Write-Ok ('安装包: ' + $installer + '  (' + [math]::Round((Get-Item -LiteralPath $installer).Length / 1MB, 1) + ' MB)')
 
 # ---------------------------------------------------------------------------
 # 10. 结果

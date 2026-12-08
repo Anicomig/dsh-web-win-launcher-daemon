@@ -58,7 +58,10 @@ param(
     [switch]  $Yes,
     # 供自动化/测试使用：跳过第 [2] 步的确认词输入。
     # 双击 uninstall.cmd 时不带这个参数，仍然必须手输确认词。
-    [switch]  $ForceDeleteDir
+    [switch]  $ForceDeleteDir,
+    # 遗留协议注册键。**只为让测试能指向一个假键**（避免误删真机上的那个），
+    # 默认值就是历史版本注册的位置，行为不变。
+    [string]  $LegacyProtocolRegKey = 'HKCU:\Software\Classes\dshlauncher'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -139,7 +142,31 @@ try {
     $lad = $LocalAppDataDir
     if (-not $lad) { $lad = $env:LOCALAPPDATA }
     $udf = [System.IO.Path]::Combine($lad, 'DshConfigHost')
-    $regKey  = 'HKCU:\Software\Classes\dshlauncher'
+    $regKey  = $LegacyProtocolRegKey
+
+    # ---- 「程序和功能」里属于本次安装根的那些条目 ----
+    #
+    # 我们自己的安装器在 [Registry] 段写了一条 HKCU\...\Uninstall\{AppId}_is1，
+    # 它的 UninstallString 指向 <安装根>\uninstall.exe。卸载时要把这条也清掉，
+    # 否则用户会在「程序和功能」里留一个指向已删除目录的死条目。
+    #
+    # 匹配方式：拿每个条目的 UninstallString 找本次安装根。
+    # 用 IndexOf(..., OrdinalIgnoreCase) 而不是 -like —— 路径里的 [ ] 在
+    # 通配符里有特殊含义，-like 会误匹配或漏匹配；PowerShell 5.1 也没有
+    # String.Contains(string, StringComparison) 这个重载。
+    $arpRoot = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall'
+    $arpKeys = @()
+    if (Test-Path -LiteralPath $arpRoot) {
+        foreach ($k in @(Get-ChildItem -LiteralPath $arpRoot -ErrorAction SilentlyContinue)) {
+            $us = $null
+            try {
+                $us = (Get-ItemProperty -LiteralPath $k.PSPath -Name 'UninstallString' -ErrorAction SilentlyContinue).UninstallString
+            } catch { $us = $null }
+            if ($us -and $us.IndexOf($root, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+                $arpKeys += $k
+            }
+        }
+    }
 
     Write-Host ''
     Write-Host '=====================================================' -ForegroundColor Yellow
@@ -169,9 +196,19 @@ try {
     Write-Host '        · DshConfigHost 的 WebView2 缓存（可再生，不含你的配置）' -ForegroundColor Gray
     Write-Host '        · 启动文件夹里的两个自启 .lnk（只认这两个确切文件名）' -ForegroundColor Gray
     Write-Host '        · 老版本遗留的 dshlauncher:// 协议注册（新版根本不注册）' -ForegroundColor Gray
+    Write-Host '        · 「程序和功能」里指向本安装目录的条目' -ForegroundColor Gray
     Describe-Targets @($udf, (Join-Path $startup 'LaunchDshLauncherDaemon.lnk'),
                           (Join-Path $startup 'LaunchDshLauncher.lnk'))
     Write-Host ("        · 注册表 {0}  存在 = {1}" -f $regKey, (Test-Path $regKey)) -ForegroundColor DarkGray
+    if ($arpKeys.Count -gt 0) {
+        foreach ($k in $arpKeys) {
+            $dn = $null
+            try { $dn = (Get-ItemProperty -LiteralPath $k.PSPath -Name 'DisplayName' -ErrorAction SilentlyContinue).DisplayName } catch { $dn = $null }
+            Write-Host ("        · 程序条目 {0}   （{1}）" -f $k.PSChildName, $(if ($dn) { $dn } else { '无 DisplayName' })) -ForegroundColor DarkGray
+        }
+    } else {
+        Write-Host '        · 程序条目 （没有指向本安装目录的条目）' -ForegroundColor DarkGray
+    }
 
     $do1 = Ask-YesNo -Question '   要清理这些安装数据吗？' -Preset $(if ($Yes) { 'y' } else { $Answer1 })
     if ($do1) {
@@ -184,6 +221,18 @@ try {
             else {
                 Remove-Item -Path $regKey -Recurse -Force
                 Write-Host '      [OK] 已删除遗留协议注册' -ForegroundColor Green
+            }
+        }
+        foreach ($k in $arpKeys) {
+            if ($DryRun) { Write-Host ("      [DryRun] 将删除程序条目 {0}" -f $k.PSChildName) -ForegroundColor Magenta }
+            else {
+                try {
+                    Remove-Item -LiteralPath $k.PSPath -Recurse -Force
+                    Write-Host ("      [OK] 已删除程序条目 {0}" -f $k.PSChildName) -ForegroundColor Green
+                } catch {
+                    Write-Host ("      [跳过] 程序条目 {0} 删不掉：{1}" -f $k.PSChildName, $_.Exception.Message) -ForegroundColor Yellow
+                    Add-Problem ("无法删除程序条目 " + $k.PSPath)
+                }
             }
         }
     } else {

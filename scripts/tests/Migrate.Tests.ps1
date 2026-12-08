@@ -194,7 +194,7 @@ try {
     # 造一个叫 DshConfigHost.exe 的进程并让它活着
     $__dshFake = [System.IO.Path]::Combine($__dshT, 'DshConfigHost.exe')
     Copy-Item -LiteralPath "$env:SystemRoot\System32\timeout.exe" -Destination $__dshFake -Force
-    $__dshProc = Start-Process -FilePath $__dshFake -ArgumentList '/T','999999','/NOBREAK' -PassThru -WindowStyle Hidden
+    $__dshProc = Start-Process -FilePath $__dshFake -ArgumentList '/T','99999','/NOBREAK' -PassThru -WindowStyle Hidden
     Start-Sleep -Milliseconds 400
 
     & powershell -NoProfile -ExecutionPolicy Bypass -File $__dshMigrate `

@@ -104,6 +104,32 @@ Write-Host ''
 Write-Host ('版本号: ' + $oldVer + ' -> ' + $newVer) -ForegroundColor Green
 Write-Host ('        ' + $VersionPath) -ForegroundColor DarkGray
 
+# ---- 文档里那句「当前版本」也要跟上 ----
+# 这两行是人读的入口，漏掉就会在 README 里看到旧版本号。
+# 只改「当前版本」那一行，其余正文不动。
+$docUpdates = @(
+    @{ Path = (Join-Path $RepoRoot 'AGENTS.md');
+       Pattern = '(\*\*当前版本\*\*：)[0-9.]+(（唯一来源是)';
+       Replacement = '${1}' + $newVer + '${2}' }
+    @{ Path = (Join-Path $RepoRoot 'README.md');
+       Pattern = '(当前版本：\*\*v)[0-9.]+(\*\*，唯一来源是)';
+       Replacement = '${1}' + $newVer + '${2}' }
+)
+
+foreach ($d in $docUpdates) {
+    if (-not (Test-Path -LiteralPath $d.Path -PathType Leaf)) { continue }
+    $docBytes = [System.IO.File]::ReadAllBytes($d.Path)
+    $docBom = ($docBytes.Length -ge 3 -and $docBytes[0] -eq 0xEF -and $docBytes[1] -eq 0xBB -and $docBytes[2] -eq 0xBF)
+    $docText = [System.IO.File]::ReadAllText($d.Path, [System.Text.Encoding]::UTF8)
+    if (-not [regex]::IsMatch($docText, $d.Pattern)) {
+        Write-Host ('    跳过（找不到「当前版本」行）: ' + (Split-Path $d.Path -Leaf)) -ForegroundColor DarkGray
+        continue
+    }
+    $updated = [regex]::Replace($docText, $d.Pattern, $d.Replacement)
+    [System.IO.File]::WriteAllText($d.Path, $updated, (New-Object System.Text.UTF8Encoding($docBom)))
+    Write-Host ('    更新文档: ' + (Split-Path $d.Path -Leaf)) -ForegroundColor DarkGray
+}
+
 # ---- 后续动作 ----
 $steps = @(
     @{ Name = '托盘 exe';       Cmd = 'cmd /c src\launcher\build.cmd' }

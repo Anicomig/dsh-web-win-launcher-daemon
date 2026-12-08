@@ -126,7 +126,7 @@
 
 | 套件 | 命令 | 断言数 |
 |---|---|---|
-| PowerShell | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1` | **787**（BuildRelease 71 / DaemonPaths 54 / E2E 83 / Framework 40 / InstallJson 13 / Layout 30 / Migrate 35 / PathParity 345 / Scripts 76 / Toolchain 5 / UninstallCarrier 26 / UninstallReg 9） |
+| PowerShell | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1` | **841**（BuildRelease 71 / DaemonPaths 54 / E2E 83 / Framework 40 / InnoScript 33 / Installer 21 / InstallJson 13 / Layout 30 / Migrate 35 / PathParity 345 / Scripts 76 / Toolchain 5 / UninstallCarrier 26 / UninstallReg 9） |
 | 托盘 C# | `dotnet test src\launcher\tests\Tray.Tests.csproj` | **32**（16 路径 + 8 TrayConfig + 5 ShortcutSelfHeal + 3 ComponentPresence） |
 | ConfigHost C# | `dotnet test src\confighost\tests\ConfigHost.Tests.csproj` | **48**（19 原有 + 11 路径 + 18 T9 AppEnv） |
 | 页面逻辑 | `node --test src\tools\test-page-logic.mjs` | **16** |
@@ -2115,6 +2115,114 @@ function Write-InstallJson {
   - 不指向本安装根的 ARP 条目 → **不被删**
 - `Check-Toolchain.ps1` 新检查实测：把 `_Common.ps1` 的 mtime 推后 5 分钟 →
   报 `MISSING: uninstall.exe`，exit 1；恢复后 → `OK`，exit 0
+
+
+### A6 记录（.iss 生成器 + [Code] 三态检测）
+
+状态：完成
+提交：`b8ca066` build: generate the Inno script from the component manifest
+
+#### 与主表一致的部分
+- `build/Build-Release.ps1` 新增 `-EmitIssOnly` 与 `-CheckIss`，与已有 `-Out` / `-Version` / `-SkipPlugins` 并存
+- `build/installer/DshLauncher.iss` 是**生成物**，已提交进仓库
+- 段落顺序：`[Setup] [Languages] [Types] [Components] [Tasks] [Files] [Icons] [Registry] [CustomMessages] [Code]`
+- `.iss` 是 `components.json` + 两个手写片段的**纯函数**：无本机路径、无 payload 大小
+- `-CheckIss` 逐字节比较（先统一 CRLF），一致打印 `ISS OK`，不一致打印第一处差异的行号与两侧内容
+
+#### 与主表不一致的部分（必须逐条列出）
+1. **初始化改由 `[Code]` 执行，`[Run]` 段为空**。计划给了二选一，本实现选了更可靠的那条：
+   `RunInitialization` 用 `Exec()` 跑 `Install.ps1` / `Migrate.ps1` 并**检查退出码**，
+   非 0 时 `Abort`。`[Run]` 会吞掉被调程序的退出码，初始化失败会被报告成安装成功。
+2. **`-SkipPlugins` 时也从生成的 `.iss` 里去掉 plugins 组件**（计划没写这条）。
+   否则发行树里确实没有 `plugins\`，而 `[Files]` 还引用它，iscc 会因匹配不到文件失败。
+
+#### 主表未覆盖但下游（A7 起）需要知道的 —— **六条 Inno/Pascal Script 硬规则**
+1. **`[Code]` 段里 `;` 不是注释**。Pascal Script 用 `//` 或 `{ }`。
+   `;` 开头的行会被当代码解析，报 `Column 1: 'BEGIN' expected`。
+2. **`{ }` 注释不能含裸花括号**。`{app}`、JSON 示例里的 `{` 都会**提前闭合注释**，
+   后面报出无关的语法错误。注释里要么写 `//`，要么把花括号去掉。
+3. **行首的 `[` 会被当段落标签**。Pascal 的数组字面量 `[a, b]` 不能以行首 `[` 开头，
+   否则报 `Invalid section tag`。把它留在同一行。
+4. **Pascal Script 没有 `forward`**。被调用的函数必须**定义在调用者之前**。
+5. **Inno 6 是 Unicode 版，三处原型变了**：
+   - `LoadStringFromFile(path, var S: AnsiString)` —— 传 `String` 报 Type mismatch
+   - `StringChangeEx(var S, ...)` —— **原地修改**、返回 Boolean，不能写 `Result := StringChangeEx(...)`
+   - 环境变量函数是 **`GetEnv`**，不是 `GetEnvironmentVariable`（那是 Win32/.NET 的名字）
+6. **`{sys}\powershell.exe` 不存在**。powershell 在 `{sys}\WindowsPowerShell\v1.0\powershell.exe`。
+   写错时 `Exec` 返回 False 且 `rc=2`，看起来像"执行失败"而实际是"路径不存在"。
+
+#### 验证证据
+- `-EmitIssOnly` → exit 0，生成 `build/installer/DshLauncher.iss`
+- `-CheckIss` → `ISS OK`，exit 0；手工把 `PrivilegesRequired=lowest` 改成 `admin` 后
+  → 打印「第一处差异在第 22 行」并 exit 1
+- `Run-Tests.ps1 -Filter InnoScript` → **33 条断言，0 失败**
+- 完整构建（组装 + 生成 + iscc）→ exit 0，`dist/installer/Install.exe` = **84.9 MB**
+
+---
+
+### A7 记录（端到端 —— 编译 Install.exe 并做静默安装冒烟）
+
+状态：完成
+提交：`e73befd` test: end-to-end coverage for the installer; fix what it exposed
+
+#### 与主表一致的部分
+- `scripts/tests/Installer.Tests.ps1` 驱动**真实的** `Install.exe` 做静默安装，
+  APPDATA / LOCALAPPDATA 都重定向到临时目录，真机一个字节不碰
+- 三条核心断言全部成立：
+  1. 只勾 `launcher,daemon` 时**只落盘这两个**，`install.json` 的 `components` 与之一致
+  2. 安装根有 `Install.exe` + `uninstall.exe`，**没有** `scripts\`、**没有** `data\`
+  3. 从别处再启动 → 日志出现 `DSHSTATE=REPAIR DSHROOT=<安装根>`
+
+#### 与主表不一致的部分（必须逐条列出）
+**这条测试暴露了 5 个真实缺陷，全部已修：**
+1. **`{sys}\powershell.exe` 路径不存在** → `Exec` 返回 False、初始化从不执行。见 A6 第 6 条。
+2. **`MsgBox` 在 `/VERYSILENT` 下仍会弹出** → 无人值守安装**永久挂死**在无人能点的对话框上
+   （实测挂了 20 分钟）。现在静默模式只写日志不弹框。
+3. **配置模板只住在 confighost 组件里** → 不勾 confighost 就没有模板，
+   `Install.ps1` 生成不出配置、以退出码 1 结束。
+   现在模板**也内嵌进安装包**（与三个 ps1 一样装到 `{tmp}`），
+   `Get-TemplatePath` 按「安装根 → 脚本所在目录」的顺序找。
+4. **`[Environment]::GetFolderPath(Startup)` 会返回空串**（受限进程 / 单文件宿主）
+   → `Sync-StartupShortcuts` 里 `Join-Path` 抛异常，整个安装失败。
+   现在回退到 `%APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup`，都拿不到就跳过。
+5. **`ReadInstallRootFromJson` 把 JSON 开头的 `{` 留在解析结果里**
+   → 结果是 `"{C:\test\app"`，`DirExists` 失败 → 从别处启动时误判成 `FRESH`。
+   现在把结果裁到盘符为止（`while Result[2] <> ':' ... Delete(Result, 1, 1)`）。
+
+另有一处**判定降级**：`配置含未替换占位符` 从 `FAIL` 改成 `WARN`。
+没装 dsh CLI 的机器上 `__DETECT_DSH_CLI__` 本来就会留着，
+为此让整个安装以退出码 1 结束是错的 —— 托盘和守护进程都能正常装。
+
+#### 主表未覆盖但下游（A8–A11 收尾）需要知道的
+1. **`Install.exe` 的完整构建链**：`build\Build-Release.ps1`（不带开关）会
+   组装发行树 → 生成 `.iss` → 调 `iscc` → 产出 `dist\installer\Install.exe`（84.9 MB）。
+   改任何 `scripts\*.ps1` 后都要重跑它，否则装出来的还是旧逻辑
+   （`Check-Toolchain.ps1` 会检查 `uninstall.exe` 是否过期）。
+2. **`build\installer\DshLauncher.iss` 是生成物，必须提交**：
+   `-CheckIss` 会拿它做逐字节比较，不提交就红。
+3. **`[Files]` 现在内嵌四个文件**：`Install.ps1` / `_Common.ps1` / `Migrate.ps1` /
+   `default-config.ps1`，全部装到 `{tmp}` 且 `deleteafterinstall`。
+4. **安装器在静默模式下不弹任何框**（`WizardSilent` 判断）。
+   交互模式下失败才弹 `MsgBox` 并 `Abort`。
+
+#### 验证证据（实际跑过的命令与输出）
+- `Run-Tests.ps1 -Filter Installer` → **21 条断言，0 失败**
+- 全量 `Run-Tests.ps1` → **841 条断言，0 失败**
+- Tray 32 / ConfigHost 48 / node 16 → 全绿
+- 手工静默安装（重定向 APPDATA）实测日志：
+  ```
+  DSHSTATE=FRESH
+  DSHINSTALLERCOPY=OK <app>\Install.exe
+  DSHRUNRESULT=0
+  ```
+- 第二次从别处启动：
+  ```
+  DSHSTATE=REPAIR DSHROOT=C:\...\app
+  DSHRUNRESULT=0
+  ```
+- 数据目录产物齐全：`install.json` / `DshLauncherDaemon_Config.ps1` /
+  `DshLauncher.json` / `defaults.json`
+- 安装根无 `scripts\` / `data\` / `confighost`（后者没勾）
 
 ---
 

@@ -71,6 +71,8 @@ rem visible whichever theme the user runs.
   /out:"%OUT%\DshLauncher.exe" ^
   "%PROJDIR%\Program.cs" ^
   "%PROJDIR%\Tray\NotifyIconHost.cs" ^
+  "%PROJDIR%\Tray\ExitSignal.cs" ^
+  "%PROJDIR%\..\shared\ExitSignalName.cs" ^
   "%PROJDIR%\Tray\ContextMenuBuilder.cs" ^
   "%PROJDIR%\Tray\ConfigPageLauncher.cs" ^
   "%PROJDIR%\Tray\DaemonController.cs" ^

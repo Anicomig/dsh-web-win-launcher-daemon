@@ -2322,3 +2322,60 @@ result = "Local\DshLauncher." + component + ".Exit." + suffix
 **新增测试**：`scripts/tests/ExitSignal.Tests.ps1`，**17 条断言**（PS 侧 6 + csc/源文件守卫 2 + 探针编译 1 + 跨语言 parity 8）。基线从 841 → 858。
 
 **已验证**：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1 -Filter ExitSignal` → `断言 17 条，失败 0 条`。
+### C2 记录（托盘侧接收端）
+
+**提交**：待填
+
+**新增文件**：`src/launcher/Tray/ExitSignal.cs`（C# 5）
+
+**接口**：
+
+```csharp
+internal sealed class ExitSignal : IDisposable
+{
+    internal ExitSignal(string eventName, Control marshalTarget, EventHandler onExitRequested);
+    internal bool Start();   // false = 事件建不出来，托盘照常工作但不可被请退
+    public void Dispose();
+}
+```
+
+**`Program.cs` 的装配**：在 `NotifyIconHost` 的 `using` 内部、`Application.Run` 之前。
+
+```
+using (var marshal = new Form())          // 永不 Show()
+{
+    IntPtr marshalHandle = marshal.Handle;  // 强制建句柄，BeginInvoke 只需要这个
+    string exitEventName = ResolveExitEventName();
+    using (var exitSignal = new ExitSignal(exitEventName, marshal, OnGracefulExit))
+    {
+        exitSignal.Start();
+        Application.Run(ctx);
+    }
+}
+```
+
+`ResolveExitEventName()` 用 `TrayConfig.Load().Paths.InstallRoot` 派生；任何异常都返回 `string.Empty`，`ExitSignal.Start()` 随即返回 `false`。**托盘不能因为建不出事件而不启动。**
+
+**三个必须记住的点**：
+
+1. **回调在线程池线程上**。`ThreadPool.RegisterWaitForSingleObject` 的 `WaitOrTimerCallback` 不在 UI 线程，直接 `Application.ExitThread()` 会抛跨线程异常或静默不生效。必须 `BeginInvoke` 回 UI 线程。
+2. **marshaling 用的 `Form` 不需要 `Show()`**。读一次 `.Handle` 就建好句柄了。**不能 `Show()`**：托盘进程本来没有任何可见顶层窗口（`ContextMenuBuilder` 花了大量注释保证菜单不带任务栏按钮），`Show()` 会破坏这个前提。
+3. **`RegisterWaitForSingleObject` 的 `executeOnlyOnce` 必须是 `false`**：`AutoReset` 事件可能被多次 Set（用户点了两次卸载），第一次就注销掉会让第二次落空。
+
+**`build.cmd` 新增两行**（紧跟 `NotifyIconHost.cs`）：
+
+```
+  "%PROJDIR%\Tray\ExitSignal.cs" ^
+  "%PROJDIR%\..\shared\ExitSignalName.cs" ^
+```
+
+**实测（dev 树）**：
+
+| 项 | 值 |
+|---|---|
+| 事件名 | `Local\DshLauncher.Tray.Exit.705dd2d8812c6de2` |
+| 托盘日志 | `exitEvent = ...` / `exitWait = True` / `marshal = 0x10F07B0` |
+| 从外部 `Set()` 到进程消失 | **17 ms** |
+| 退出时日志 | `graceful exit requested via named event` → `Application.Run returned` → `=== clean exit ===`（完整，无截断） |
+
+**回归**：`dotnet test src\launcher\tests\Tray.Tests.csproj` → `失败: 0，通过: 32`。

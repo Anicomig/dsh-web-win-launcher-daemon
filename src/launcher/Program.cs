@@ -1,4 +1,4 @@
-﻿// Program.cs - DshLauncher entry point.
+// Program.cs - DshLauncher entry point.
 // Hosts a NotifyIcon in an ApplicationContext so the process has no visible window.
 // The tray icon stays alive until "仅退出 Launcher" is selected from the menu.
 //
@@ -15,6 +15,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
 using DshLauncher.Tray;
+using LauncherPaths;
 
 namespace DshLauncher
 {
@@ -68,9 +69,32 @@ namespace DshLauncher
                         ? host.NotifyIconInternal.Visible.ToString() : "(null)"));
 
                     var ctx = new TrayApplicationContext(host);
-                    Log("entering Application.Run (message loop)");
-                    Application.Run(ctx);
-                    Log("Application.Run returned");
+
+                    // Graceful-exit channel: a named event nobody can see, so the
+                    // uninstall script and the daemon menu items can ask this tray
+                    // to exit instead of killing it.
+                    //
+                    // The marshal Form is never shown. Reading .Handle once forces
+                    // the window handle to exist, which is all BeginInvoke needs;
+                    // Show() would give the tray process a top-level window it
+                    // otherwise never has (and would fight the tray's own rules
+                    // about taskbar buttons, documented in ContextMenuBuilder).
+                    using (var marshal = new Form())
+                    {
+                        IntPtr marshalHandle = marshal.Handle;
+                        Log("marshal    = 0x" + marshalHandle.ToInt64().ToString("X"));
+
+                        string exitEventName = ResolveExitEventName();
+                        using (var exitSignal = new ExitSignal(exitEventName, marshal, OnGracefulExit))
+                        {
+                            Log("exitEvent  = " + exitEventName);
+                            Log("exitWait   = " + exitSignal.Start().ToString());
+
+                            Log("entering Application.Run (message loop)");
+                            Application.Run(ctx);
+                            Log("Application.Run returned");
+                        }
+                    }
                 }
                 Log("=== clean exit ===");
                 return 0;
@@ -81,6 +105,39 @@ namespace DshLauncher
                 Log(ex.StackTrace);
                 return 1;
             }
+        }
+
+        // ---- graceful exit ------------------------------------------------
+
+        /// <summary>
+        /// The named event this tray listens on. Derived from the install root so
+        /// two separate installs on the same machine cannot wake each other up.
+        ///
+        /// Failure is not fatal: an empty name makes ExitSignal.Start() return
+        /// false and the tray simply cannot be asked to exit politely. That is
+        /// strictly better than refusing to start.
+        /// </summary>
+        private static string ResolveExitEventName()
+        {
+            try
+            {
+                TrayConfig cfg = TrayConfig.Load();
+                return LauncherPaths.ExitSignalName.For(cfg.Paths.InstallRoot, "Tray");
+            }
+            catch
+            {
+                return string.Empty;
+            }
+        }
+
+        /// <summary>
+        /// Runs on the UI thread (ExitSignal marshals it there): the message loop
+        /// is the only place ExitThread may be called from.
+        /// </summary>
+        private static void OnGracefulExit(object sender, EventArgs e)
+        {
+            Log("graceful exit requested via named event");
+            Application.ExitThread();
         }
 
         // ---- shortcut self-heal -------------------------------------------

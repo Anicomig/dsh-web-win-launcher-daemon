@@ -1355,3 +1355,41 @@ function Show-Integrity {
     }
     return $r
 }
+# ============================================================================
+#  「礼貌退出」命名事件的名字派生
+# ============================================================================
+#
+#  托盘（C#）与守护进程（PS2EXE）各自建一个同名事件，外部（另一个托盘菜单项、
+#  卸载脚本）Set 一下就请它自己退出。三方必须算出**逐字节相同**的名字，否则
+#  谁也叫不动谁。
+#
+#  为什么不用 GetHashCode()：.NET 的字符串哈希跨进程随机化，两个进程算出来
+#  不一样。必须用稳定的摘要算法。
+#
+#  为什么带 Local\ 前缀：事件是 per-session 的。托盘、守护进程、卸载器都是
+#  同一登录会话里的 per-user 进程，这个前提成立；用 Global\ 反而会让
+#  「另一个登录会话里的同名安装」互相干扰。
+#
+#  规范化只做两件事：去尾部分隔符、转小写。路径比较在 Windows 上本来就
+#  大小写不敏感，而同一棵树可能以 F:\X 和 F:\X\ 两种形式被引用。
+#
+#  C# 侧唯一实现在 src\shared\ExitSignalName.cs，守护进程内联了一份
+#  （它刻意不依赖 scripts\），三份一致性由 scripts\tests\ExitSignal.Tests.ps1
+#  的跨语言 parity 与 DaemonPaths.Tests.ps1 的静态断言共同钉住。
+function Get-ExitEventName {
+    param(
+        [Parameter(Mandatory=$true)][string] $InstallRoot,
+        [Parameter(Mandatory=$true)][ValidateSet('Tray','Daemon')][string] $Component
+    )
+
+    $normalized = $InstallRoot.TrimEnd('\').ToLowerInvariant()
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $digest = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($normalized))
+    } finally {
+        $sha.Dispose()
+    }
+
+    $suffix = -join ($digest[0..7] | ForEach-Object { $_.ToString('x2') })
+    return ('Local\DshLauncher.{0}.Exit.{1}' -f $Component, $suffix)
+}

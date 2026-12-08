@@ -10,5 +10,6 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\..\shared\PathResolver.cs" Link="PathResolver.cs" />
+    <Compile Include="..\..\shared\ExitSignalName.cs" Link="ExitSignalName.cs" />
   </ItemGroup>
 </Project>

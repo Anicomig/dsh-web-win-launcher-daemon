@@ -33,5 +33,6 @@
       不要复制一份进来，否则三处会各自漂移。
     -->
     <Compile Include="..\..\shared\PathResolver.cs" Link="PathResolver.cs" />
+    <Compile Include="..\..\shared\ExitSignalName.cs" Link="ExitSignalName.cs" />
   </ItemGroup>
 </Project>

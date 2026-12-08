@@ -1,4 +1,4 @@
-# 接口对齐表（主表）
+﻿# 接口对齐表（主表）
 
 > **本文件是跨任务接口的唯一权威。**
 > 分支：`refactor/layout`　worktree：`.agents/worktrees/refactor-layout`
@@ -2261,3 +2261,64 @@ function Write-InstallJson {
 **B3 需要接手的两件事：**
 - A2 要把 `Install.ps1` 里**内联**的 `install.json` 写入抽成 `Write-InstallJson`（§0.21）。
 - A6 的 `[Run]` 调 `Install.ps1` 时**不要传 `-DataDir`**（§0.22），否则发行安装会写进安装根。
+---
+
+## §4 C1–C7 记录（优雅退出，2026-12-08）
+
+计划：`docs/superpowers/plans/2026-12-08-graceful-exit.md`
+基线：`scripts\tests\Run-Tests.ps1` = **841 / 0**（提交 `fd86ece` 修掉 Migrate 的假绿之后）
+
+### C1 记录（事件名派生：C# + PS 双实现 + parity）
+
+**提交**：待填
+
+**为什么需要**：托盘是 `csc.exe` 编的 WinExe，守护进程是 PS2EXE 编的无控制台 exe，两者都没有输入通道，外部只能 `Kill`。`Kill` 让进程来不及写完日志，调用方也无法区分「正常退出」和「被杀」。
+
+**机制**：命名 `EventWaitHandle`（`Local\` 前缀，per-session）。请求方 `OpenExisting` + `Set()`，接收方 `WaitOne`。
+
+**契约（三处实现必须逐字节一致）**：
+
+| 位置 | 函数 |
+|---|---|
+| `scripts/_Common.ps1` | `Get-ExitEventName -InstallRoot <string> -Component <'Tray'\|'Daemon'> -> [string]` |
+| `src/shared/ExitSignalName.cs` | `LauncherPaths.ExitSignalName.For(string installRoot, string component) -> string` |
+| `src/daemon/DshLauncherDaemon.ps1` | `Get-DaemonExitEventName -InstallRoot <string> -> [string]`（C4 加，内联一份） |
+
+**算法**（逐字）：
+
+```
+s      = installRoot.TrimEnd('\').ToLowerInvariant()
+digest = SHA256(UTF8(s))
+suffix = digest[0..7] 各字节转两位小写十六进制，拼接     // 16 字符
+result = "Local\DshLauncher." + component + ".Exit." + suffix
+```
+
+**样例**（实测，两侧一致）：
+
+| 输入 | 结果 |
+|---|---|
+| `F:\Programs\DshLauncher` / `Tray` | `Local\DshLauncher.Tray.Exit.4aa0add73baa11bc` |
+| `F:\Programs\DshLauncher\` / `Tray` | 同上（尾部 `\` 被规范化掉） |
+| `f:\programs\dshlauncher` / `Tray` | 同上（大小写被规范化掉） |
+| `F:\Programs\Other` / `Tray` | `Local\DshLauncher.Tray.Exit.9733cb89d0fbefa7` |
+| `F:\Programs\DshLauncher` / `Daemon` | `Local\DshLauncher.Daemon.Exit.4aa0add73baa11bc` |
+
+**踩过的坑**：
+
+1. **不能用 `GetHashCode()`**：.NET 对字符串哈希做了随机化（`UseRandomizedStringHashAlgorithm`），同一字符串在两个进程里哈希不同。必须用 SHA256。
+2. **`Local\` 而不是 `Global\`**：事件是 per-session 的。托盘、守护进程、卸载器都是同一登录会话里的 per-user 进程，前提成立；用 `Global\` 会让另一个登录会话里的同名安装互相干扰。
+3. **FNV-1a 在 PS 5.1 里会溢出**：`[uint64]($h * $prime)` 抛 `Arithmetic operation resulted in an overflow`，因为 PS 先按 `double` 算再转 `uint64`。改用 SHA256 顺便绕开这个坑。
+
+**`<Compile Include>` 的三处位置**（都紧跟已有的 `PathResolver.cs` 那一行）：
+
+| 项目 | 行 |
+|---|---|
+| `src/launcher/tests/Tray.Tests.csproj` | `<Compile Include="..\..\shared\ExitSignalName.cs" Link="ExitSignalName.cs" />` |
+| `src/confighost/tests/ConfigHost.Tests.csproj` | 同上 |
+| `src/tools/pathprobe/pathprobe.csproj` | 同上 |
+
+**为什么单独一个文件而不是塞进 `PathResolver.cs`**：`PathResolver.cs` 被 `ResolvedPaths_HasExactlyTheFourteenFieldsInOrder` 用反射逐字段断言 14 个路径属性。往里加非路径成员会让那条契约测试变味。
+
+**新增测试**：`scripts/tests/ExitSignal.Tests.ps1`，**17 条断言**（PS 侧 6 + csc/源文件守卫 2 + 探针编译 1 + 跨语言 parity 8）。基线从 841 → 858。
+
+**已验证**：`powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1 -Filter ExitSignal` → `断言 17 条，失败 0 条`。

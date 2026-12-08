@@ -1393,3 +1393,42 @@ function Get-ExitEventName {
     $suffix = -join ($digest[0..7] | ForEach-Object { $_.ToString('x2') })
     return ('Local\DshLauncher.{0}.Exit.{1}' -f $Component, $suffix)
 }
+# 请求某个组件礼貌退出，并等它真的消失。
+# 返回 $true 表示「已经没有该组件的进程在跑」。
+#
+# 只发信号，不 Kill —— 是否升级到强杀由调用方决定（卸载里默认强杀，
+# 用 -NoKillRunning 关掉）。
+#
+# 为什么按组件分开等而不是一起发：守护进程活着会拉起 node，托盘活着不会。
+# 卸载里必须先请走守护进程，再处理托盘，顺序在调用方保证。
+function Request-GracefulExit {
+    param(
+        [Parameter(Mandatory=$true)][string] $InstallRoot,
+        [Parameter(Mandatory=$true)][ValidateSet('Tray','Daemon')][string] $Component,
+        [int] $WaitMs = 10000
+    )
+
+    $procName = if ($Component -eq 'Tray') { 'DshLauncher' } else { 'DshLauncherDaemon' }
+
+    $alive = @(Get-Process -Name $procName -ErrorAction SilentlyContinue)
+    if ($alive.Count -eq 0) { return $true }
+
+    $eventName = Get-ExitEventName -InstallRoot $InstallRoot -Component $Component
+    try {
+        $ev = [System.Threading.EventWaitHandle]::OpenExisting($eventName)
+        try { [void]$ev.Set() } finally { $ev.Dispose() }
+    } catch {
+        # 进程在跑但没有退出事件：旧版本，或者还在启动过程中。
+        # 不抛：调用方会走强杀路径。
+        return $false
+    }
+
+    $waited = 0
+    while ($waited -lt $WaitMs) {
+        $left = @(Get-Process -Name $procName -ErrorAction SilentlyContinue)
+        if ($left.Count -eq 0) { return $true }
+        Start-Sleep -Milliseconds 100
+        $waited += 100
+    }
+    return (@(Get-Process -Name $procName -ErrorAction SilentlyContinue).Count -eq 0)
+}

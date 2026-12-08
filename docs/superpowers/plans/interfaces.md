@@ -2457,3 +2457,89 @@ private string KillDaemonProcesses();              // 原 StopDaemon 的 Kill �
 | 退出时日志 | `=== exiting (graceful exit requested) ===`（完整） |
 
 **新增断言**：`DaemonPaths.Tests.ps1` +5 条（4 条静态存在性 + 1 条"只剩 1 处裸 Start-Sleep"）。基线 858 → 863。
+### C5 记录（卸载的进程检查按安装根过滤）
+
+**提交**：待填
+
+**发现的真 bug**：`Get-DshRunning` 只按进程名匹配。实测 —— 对着一棵只放了 `uninstall.exe` 的假安装根 DryRun，它把 **dev 树里的 `DshLauncherDaemon`（PID 43776）也报了出来**。真卸载会因此白等，还往 `Problems` 里写一条假残留。
+
+**修法**：签名改成 `Get-DshRunning -InstallRoot <string>`，返回元素从 `@{Name; Pids[]}` 变成 `@{Name; Pid; ExePath}`。归属判定：
+
+```powershell
+$prefix = $InstallRoot.TrimEnd('\') + '\'
+$procs  = @(Get-CimInstance Win32_Process -Filter "Name='$pn.exe'" -ErrorAction SilentlyContinue)
+foreach ($p in $procs) {
+    $exe = $p.ExecutablePath
+    if (-not $exe) { continue }                                              # 拿不到 -> 不算本安装
+    if ($exe.IndexOf($prefix, [StringComparison]::OrdinalIgnoreCase) -ne 0) { continue }
+    ...
+}
+```
+
+**两个刻意的选择**：
+
+1. **拿不到 `ExecutablePath` 时按「不属于本安装」处理**。宁可漏报，不可误拦 —— 误拦会让一次正常卸载卡住。
+2. **用 `IndexOf(..., OrdinalIgnoreCase)` 而不是 `-like`**：路径里的 `[` `]` 在通配符里有特殊含义（A5 的 ARP 匹配也踩过同一个坑）。
+
+**新增测试**：`scripts/tests/UninstallGraceful.Tests.ps1`，造两棵树各放一个改名 `timeout.exe`（`/T 99999`，合法范围内），断言 mine 的 PID 被报出、other 的 PID 不被报出。这条在改代码前是红的，改完是绿的。
+
+### C6 记录（卸载走优雅退出 + `log\` 锁住的诚实报告）
+
+**提交**：待填
+
+**`_Common.ps1` 新增**：
+
+```powershell
+function Request-GracefulExit {
+    param(
+        [Parameter(Mandatory=$true)][string] $InstallRoot,
+        [Parameter(Mandatory=$true)][ValidateSet('Tray','Daemon')][string] $Component,
+        [int] $WaitMs = 10000
+    )
+    # 返回 $true = 该组件已无进程在跑（含"本来就没跑"）
+}
+```
+
+只发信号，不 Kill。`OpenExisting` 失败（旧版本没建事件）直接返回 `$false`，调用方决定是否升级强杀。
+
+**卸载脚本的等待逻辑**（替换掉原来的"等用户手动关，最多 60 秒"）：
+
+```
+1. Request-GracefulExit -Component 'Daemon' -WaitMs 10000
+2. Request-GracefulExit -Component 'Tray'   -WaitMs 10000
+3. DshConfigHost: CloseMainWindow() + WaitForExit(5000)   ← 它是普通窗口程序，没有退出事件
+4. 仍有残留 -> 默认 Stop-Process -Force；带 -NoKillRunning 则只报告
+```
+
+**顺序必须是守护进程先**：托盘存活不会拉起守护进程（已确认托盘无定时器），但守护进程存活会按 `CONFIG_PORT_CHECK_INTERVAL`（默认 2 秒）把 node 重新拉起来。
+
+**开关方向的调整**：计划里写的是 `-KillRunning`（opt-in），实现改成 `-NoKillRunning`（opt-out）—— 用户在计划审查时明确选了**默认强杀**。
+
+**`log\` 的诚实报告**（`$locked -contains 'log'` 时触发）：
+
+```
+   关于 log\：
+     dsh web（node）正在运行，它持有 <安装根>\log\web_*.log 的文件句柄。
+     本脚本不会结束 node 进程，所以 log\ 这次删不掉。
+     要清干净：先在托盘菜单里点「关闭 dsh web」，再重新运行一次卸载。
+```
+
+**为什么这是真问题而不是理论问题**（实测三次）：
+
+| 探针 | 结果 |
+|---|---|
+| `Start-Process node -RedirectStandardOutput <log>`，父进程退出后独占打开 log | **失败**（被 node 锁着） |
+| 同上，`taskkill /F node` 后再独占打开 | **成功** |
+| 真机配置 `CONFIG_GATEWAY_LOG_ENABLED = $true` | 确认开启，所以真机走的就是这条路径 |
+
+**端到端实测（dev 树，真实托盘 + 真实守护进程）**：
+
+| 场景 | 结果 |
+|---|---|
+| 两个进程都在跑，`-DryRun` | 只报出本树的 2 个 PID，无误报 |
+| 两个进程都在跑，真实卸载（`-NoKillRunning`） | **2.9 秒**完成；打印「守护进程已退出」「托盘已退出」；两个进程都自行退出，**未强杀** |
+| 假守护进程（`timeout.exe` 改名，无退出事件） | 打印「守护进程没有响应退出请求」→「已强制结束 DshLauncherDaemon (PID 43188)」→ 进程确认消失 |
+
+**新增断言**：`UninstallGraceful.Tests.ps1` **14 条**（静态 5 + 归属行为 4 + 诚实报告 5）。基线 863 → 877。
+
+**载体必须重建**：`Uninstall.ps1` 与 `_Common.ps1` 都是 `uninstall.exe` 的内嵌资源，`UninstallCarrier.Tests.ps1` 会逐字节比对内嵌副本与源文件。改完这两个脚本**必须**重新 `dotnet publish`，否则测试红。

@@ -56,6 +56,16 @@ param(
     [string]  $Answer2,
     [string]  $Answer3,
     [switch]  $Yes,
+    # 礼貌退出超时后是否**不**强制结束仍活着的托盘/守护进程。
+    #
+    # 默认（不带这个开关）= 强杀。理由：卸载的目就是把文件删干净，
+    # 留一个卡住的进程只会让用户看到"卸载了但文件夹还在"。
+    # 带 -NoKillRunning 时保持旧行为：只报告，不动手。
+    #
+    # 注意：**这个开关只管托盘与守护进程，不管 node**。
+    # dsh web 的 node 进程一律不碰（用户明确要求），它在托盘菜单里有
+    # 自己的开关项，由用户主动操作。
+    [switch]  $NoKillRunning,
     # 供自动化/测试使用：跳过第 [2] 步的确认词输入。
     # 双击 uninstall.cmd 时不带这个参数，仍然必须手输确认词。
     [switch]  $ForceDeleteDir,
@@ -180,66 +190,117 @@ try {
 
     # 正在运行的程序会锁住文件，导致卸载留下残骸。
     #
-    # 以前这里只是"提示一下"然后照样删 —— 结果是：托盘的 exe 删不掉、
-    # 它正在写的 log 删不掉、装它的 launcher\ 与 daemon\ 目录也删不掉，
-    # 最后安装根留下一个半空的壳，而脚本只报一句"删不掉"就结束了。
+    # 两条硬规则：
     #
-    # 现在改成：**先请用户退出，等它真的退出**（最多 60 秒），
-    # 退出不了就明确告知"这次卸载会留下什么"，并把它们列进 Problems。
+    # ① **只认本安装根下的进程**。以前只按进程名匹配，结果是：对着一棵假安装根
+    #    DryRun，它把另一棵树（dev 树 / 另一个安装）里的 DshLauncherDaemon 也报
+    #    了出来（实测 PID 43776）。真卸载会因此白等，还往 Problems 里写假残留。
+    #    归属判定用 Win32_Process.ExecutablePath 是否以 <安装根>\ 开头。
+    #    拿不到 ExecutablePath（权限不足）时按「不属于本安装」处理 —— 宁可漏报，
+    #    不可误拦：误拦会让一次正常卸载卡住。
+    #
+    # ② **先礼貌退出，超时才强杀**。托盘与守护进程都建了命名退出事件
+    #    （Local\DshLauncher.<组件>.Exit.<sha256 前 8 字节>），Set 一下它们就
+    #    自己退，日志也写得完整。强杀是兜底：旧版本没有退出事件，或者进程卡死。
+    #    默认就强杀（用户选定），用 -NoKillRunning 关掉。
     function Get-DshRunning {
+        param([string] $InstallRoot)
+
+        $prefix = $InstallRoot.TrimEnd('\') + '\'
         $found = @()
+
         foreach ($pn in @('DshConfigHost', 'DshLauncher', 'DshLauncherDaemon')) {
-            $ps = @(Get-Process -Name $pn -ErrorAction SilentlyContinue)
-            if ($ps.Count) {
+            $procs = @(Get-CimInstance Win32_Process -Filter "Name='$pn.exe'" -ErrorAction SilentlyContinue)
+            foreach ($p in $procs) {
+                $exe = $p.ExecutablePath
+                if (-not $exe) { continue }
+                if ($exe.IndexOf($prefix, [System.StringComparison]::OrdinalIgnoreCase) -ne 0) { continue }
+
                 $found += [PSCustomObject]@{
-                    Name = $pn
-                    Pids = @($ps | ForEach-Object { $_.Id })
+                    Name    = $pn
+                    Pid     = $p.ProcessId
+                    ExePath = $exe
                 }
             }
         }
         return ,$found
     }
 
-    $running = Get-DshRunning
+    $running = Get-DshRunning -InstallRoot $root
     if ($running.Count -gt 0) {
         Write-Host ''
         Write-Host '   下列程序正在运行，它们锁着要删的文件：' -ForegroundColor Yellow
         foreach ($r in $running) {
-            Write-Host ('     · {0} (PID {1})' -f $r.Name, ($r.Pids -join ',')) -ForegroundColor Yellow
+            Write-Host ('     · {0} (PID {1})' -f $r.Name, $r.Pid) -ForegroundColor Yellow
         }
-        Write-Host ''
-        Write-Host '   请现在退出它们：' -ForegroundColor White
-        Write-Host '     · 托盘：右键通知区的图标（可能在折叠的 ^ 里）→ 退出' -ForegroundColor Gray
-        Write-Host '     · 配置窗口：直接关掉' -ForegroundColor Gray
         Write-Host ''
 
         if ($DryRun) {
-            Write-Host '   [DryRun] 跳过等待（真实卸载会在这里等它们退出）' -ForegroundColor Magenta
+            Write-Host '   [DryRun] 跳过等待（真实卸载会在这里请它们退出）' -ForegroundColor Magenta
         }
         else {
-            # 等用户动手，最多 60 秒；每秒复查一次。
-            $waited = 0
-            while ($waited -lt 60) {
-                $still = Get-DshRunning
-                if ($still.Count -eq 0) { break }
-                if ($waited % 5 -eq 0) {
-                    $names = ($still | ForEach-Object { $_.Name }) -join '、'
-                    Write-Host ("   等待中… 还剩 {0}（{1} 秒后放弃）" -f $names, (60 - $waited)) -ForegroundColor DarkGray
-                }
-                Start-Sleep -Seconds 1
-                $waited++
+            # 守护进程先请走：它活着会按 CONFIG_PORT_CHECK_INTERVAL（默认 2 秒）
+            # 轮询端口，把 node 重新拉起来。托盘先走反而会留下孤儿。
+            Write-Host '   正在请求它们退出（礼貌退出，不是强杀）…' -ForegroundColor White
+
+            $daemonOk = Request-GracefulExit -InstallRoot $root -Component 'Daemon' -WaitMs 10000
+            if ($daemonOk) { Write-Host '     · 守护进程已退出' -ForegroundColor Green }
+            else { Write-Host '     · 守护进程没有响应退出请求' -ForegroundColor Yellow }
+
+            $trayOk = Request-GracefulExit -InstallRoot $root -Component 'Tray' -WaitMs 10000
+            if ($trayOk) { Write-Host '     · 托盘已退出' -ForegroundColor Green }
+            else { Write-Host '     · 托盘没有响应退出请求' -ForegroundColor Yellow }
+
+            # 配置窗口没有退出事件（它是普通窗口程序），只能 CloseMainWindow。
+            foreach ($w in @(Get-Process -Name 'DshConfigHost' -ErrorAction SilentlyContinue)) {
+                try {
+                    $exe = $null
+                    try { $exe = $w.MainModule.FileName } catch { $exe = $null }
+                    if (-not $exe) { continue }
+                    if ($exe.IndexOf($root.TrimEnd('\') + '\', [System.StringComparison]::OrdinalIgnoreCase) -ne 0) { continue }
+                    if ($w.CloseMainWindow()) {
+                        [void]$w.WaitForExit(5000)
+                        Write-Host '     · 配置窗口已关闭' -ForegroundColor Green
+                    }
+                } catch { }
             }
 
-            $still = Get-DshRunning
+            # 兜底：礼貌退出失败就强杀（默认行为，-NoKillRunning 可关）。
+            $still = Get-DshRunning -InstallRoot $root
             if ($still.Count -gt 0) {
-                $names = ($still | ForEach-Object { $_.Name }) -join '、'
+                if ($NoKillRunning) {
+                    Write-Host ''
+                    Write-Host '   仍在运行：' -ForegroundColor Red
+                    foreach ($s in $still) {
+                        Write-Host ('     · {0} (PID {1})' -f $s.Name, $s.Pid) -ForegroundColor Red
+                    }
+                    Write-Host '   带了 -NoKillRunning，不会强制结束它们。' -ForegroundColor Yellow
+                    Write-Host '   继续卸载会留下删不掉的文件。' -ForegroundColor Yellow
+                    Add-Problem ('卸载时这些程序仍在运行，相关文件会残留: ' +
+                                 (($still | ForEach-Object { $_.Name }) -join '、'))
+                }
+                else {
+                    foreach ($s in $still) {
+                        try {
+                            Stop-Process -Id $s.Pid -Force -ErrorAction Stop
+                            Write-Host ('     · 已强制结束 {0} (PID {1})' -f $s.Name, $s.Pid) -ForegroundColor Yellow
+                        } catch {
+                            Write-Host ('     · 强制结束 {0} (PID {1}) 失败：{2}' -f $s.Name, $s.Pid, $_.Exception.Message) -ForegroundColor Red
+                        }
+                    }
+                    Start-Sleep -Milliseconds 500
+                }
+            }
+
+            $left = Get-DshRunning -InstallRoot $root
+            if ($left.Count -eq 0) {
+                Write-Host '   已全部退出，继续。' -ForegroundColor Green
+            } else {
+                $names = ($left | ForEach-Object { $_.Name }) -join '、'
                 Write-Host ''
                 Write-Host ("   仍然在运行：{0}" -f $names) -ForegroundColor Red
                 Write-Host '   继续卸载会留下删不掉的文件。' -ForegroundColor Red
                 Add-Problem ("卸载时这些程序仍在运行，相关文件会残留: " + $names)
-            }
-            else {
-                Write-Host '   已全部退出，继续。' -ForegroundColor Green
             }
         }
     }
@@ -381,6 +442,19 @@ try {
             Write-Host ('   这些删不掉（多半还在运行）：{0}' -f ($locked -join '、')) -ForegroundColor Yellow
             Write-Host '   退出相关程序后重新运行一次本脚本即可清干净。' -ForegroundColor DarkGray
             Add-Problem ('部分条目未能删除: ' + ($locked -join '、'))
+        }
+
+        # log\ 单独解释。这是唯一一个「本脚本故意不去解决」的占用：
+        # CONFIG_GATEWAY_LOG_ENABLED = $true 时守护进程用 -RedirectStandardOutput
+        # 把 dsh web 的 stdout 写进 <安装根>\log\web_*.log，句柄由 node 继承。
+        # 守护进程退出后**句柄仍在 node 手里**（实测：独占打开失败；杀掉 node
+        # 后才成功）。而本脚本按用户要求不碰 node，所以只能如实报告。
+        if ($locked -contains 'log') {
+            Write-Host ''
+            Write-Host '   关于 log\：' -ForegroundColor Yellow
+            Write-Host '     dsh web（node）正在运行，它持有 <安装根>\log\web_*.log 的文件句柄。' -ForegroundColor Yellow
+            Write-Host '     本脚本不会结束 node 进程，所以 log\ 这次删不掉。' -ForegroundColor Yellow
+            Write-Host '     要清干净：先在托盘菜单里点「关闭 dsh web」，再重新运行一次卸载。' -ForegroundColor Gray
         }
     }
 

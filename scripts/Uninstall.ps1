@@ -178,16 +178,70 @@ try {
         Write-Host '  *** DryRun 模式：只演示，不会改动任何东西 ***' -ForegroundColor Magenta
     }
 
-    # 正在运行的程序会让删除失败，先提示
-    $running = @()
-    foreach ($pn in @('DshConfigHost','DshLauncher','DshLauncherDaemon')) {
-        $ps = @(Get-Process -Name $pn -ErrorAction SilentlyContinue)
-        if ($ps.Count) { $running += ("{0} (PID {1})" -f $pn, (($ps | ForEach-Object { $_.Id }) -join ',')) }
+    # 正在运行的程序会锁住文件，导致卸载留下残骸。
+    #
+    # 以前这里只是"提示一下"然后照样删 —— 结果是：托盘的 exe 删不掉、
+    # 它正在写的 log 删不掉、装它的 launcher\ 与 daemon\ 目录也删不掉，
+    # 最后安装根留下一个半空的壳，而脚本只报一句"删不掉"就结束了。
+    #
+    # 现在改成：**先请用户退出，等它真的退出**（最多 60 秒），
+    # 退出不了就明确告知"这次卸载会留下什么"，并把它们列进 Problems。
+    function Get-DshRunning {
+        $found = @()
+        foreach ($pn in @('DshConfigHost', 'DshLauncher', 'DshLauncherDaemon')) {
+            $ps = @(Get-Process -Name $pn -ErrorAction SilentlyContinue)
+            if ($ps.Count) {
+                $found += [PSCustomObject]@{
+                    Name = $pn
+                    Pids = @($ps | ForEach-Object { $_.Id })
+                }
+            }
+        }
+        return ,$found
     }
-    if ($running.Count) {
+
+    $running = Get-DshRunning
+    if ($running.Count -gt 0) {
         Write-Host ''
-        Write-Host ('   下列程序正在运行，相关文件可能删不掉：{0}' -f ($running -join '、')) -ForegroundColor Yellow
-        Write-Host      '   建议先退出托盘 / 关闭配置窗口再继续。' -ForegroundColor DarkGray
+        Write-Host '   下列程序正在运行，它们锁着要删的文件：' -ForegroundColor Yellow
+        foreach ($r in $running) {
+            Write-Host ('     · {0} (PID {1})' -f $r.Name, ($r.Pids -join ',')) -ForegroundColor Yellow
+        }
+        Write-Host ''
+        Write-Host '   请现在退出它们：' -ForegroundColor White
+        Write-Host '     · 托盘：右键通知区的图标（可能在折叠的 ^ 里）→ 退出' -ForegroundColor Gray
+        Write-Host '     · 配置窗口：直接关掉' -ForegroundColor Gray
+        Write-Host ''
+
+        if ($DryRun) {
+            Write-Host '   [DryRun] 跳过等待（真实卸载会在这里等它们退出）' -ForegroundColor Magenta
+        }
+        else {
+            # 等用户动手，最多 60 秒；每秒复查一次。
+            $waited = 0
+            while ($waited -lt 60) {
+                $still = Get-DshRunning
+                if ($still.Count -eq 0) { break }
+                if ($waited % 5 -eq 0) {
+                    $names = ($still | ForEach-Object { $_.Name }) -join '、'
+                    Write-Host ("   等待中… 还剩 {0}（{1} 秒后放弃）" -f $names, (60 - $waited)) -ForegroundColor DarkGray
+                }
+                Start-Sleep -Seconds 1
+                $waited++
+            }
+
+            $still = Get-DshRunning
+            if ($still.Count -gt 0) {
+                $names = ($still | ForEach-Object { $_.Name }) -join '、'
+                Write-Host ''
+                Write-Host ("   仍然在运行：{0}" -f $names) -ForegroundColor Red
+                Write-Host '   继续卸载会留下删不掉的文件。' -ForegroundColor Red
+                Add-Problem ("卸载时这些程序仍在运行，相关文件会残留: " + $names)
+            }
+            else {
+                Write-Host '   已全部退出，继续。' -ForegroundColor Green
+            }
+        }
     }
 
     # ---------- [1] 安装数据 ----------
@@ -270,6 +324,24 @@ try {
     }
 
     if ($do2) {
+        # 删除要**重试**：刚退出的进程可能还有句柄没释放完（尤其是托盘写完
+        # tray_*.log 之后的一两秒）。删一次就放弃会留下残骸 —— 实测就是这样：
+        # launcher\ 与 daemon\ 两个目录连同里面的 exe 一起留在了安装根。
+        function Remove-TreeWithRetry {
+            param([string] $Path, [int] $Attempts = 4)
+
+            for ($i = 1; $i -le $Attempts; $i++) {
+                try {
+                    if (-not (Test-Path -LiteralPath $Path)) { return $true }
+                    Remove-Item -LiteralPath $Path -Recurse -Force -ErrorAction Stop
+                    return $true
+                } catch {
+                    if ($i -lt $Attempts) { Start-Sleep -Milliseconds (300 * $i) }
+                }
+            }
+            return (-not (Test-Path -LiteralPath $Path))
+        }
+
         $locked = @()
         # scripts\ 排到最后删：本脚本自己就住在这里，先删它会让后半程失去依托
         $children = @(Get-ChildItem -LiteralPath $root -Force |
@@ -277,17 +349,37 @@ try {
         foreach ($child in $children) {
             if ($keep -contains $child.Name) { continue }
             if ($DryRun) { Write-Host ("      [DryRun] 将删除 {0}" -f $child.FullName) -ForegroundColor Magenta; continue }
-            try {
-                Remove-Item -LiteralPath $child.FullName -Recurse -Force
+            if (Remove-TreeWithRetry -Path $child.FullName) {
                 Write-Host ("      [OK] 已删除 {0}" -f $child.Name) -ForegroundColor Green
-            } catch {
+            } else {
                 $locked += $child.Name
+                Write-Host ("      [占用] {0} 删不掉（文件被占用）" -f $child.Name) -ForegroundColor Yellow
             }
         }
+
+        # 子项都删干净后，安装根本身也要删 —— 否则会留下一个空壳目录，
+        # 用户看到"卸载了但文件夹还在"。这一步失败不影响结论（可能是用户在里面）。
+        if (-not $DryRun) {
+            $remaining = @(Get-ChildItem -LiteralPath $root -Force -ErrorAction SilentlyContinue |
+                           Where-Object { $keep -notcontains $_.Name })
+            if ($remaining.Count -eq 0) {
+                try {
+                    Remove-Item -LiteralPath $root -Force -ErrorAction Stop
+                    Write-Host ("      [OK] 已删除安装根目录本身 {0}" -f $root) -ForegroundColor Green
+                } catch {
+                    Write-Host ("      [提示] 安装根目录删不掉（可能被资源管理器占用）：{0}" -f $root) -ForegroundColor DarkGray
+                }
+            } else {
+                Write-Host ''
+                Write-Host ('   安装根里还剩 {0} 项没删掉：' -f $remaining.Count) -ForegroundColor Yellow
+                foreach ($r in $remaining) { Write-Host ("     · {0}" -f $r.Name) -ForegroundColor Yellow }
+            }
+        }
+
         if ($locked.Count) {
             Write-Host ''
             Write-Host ('   这些删不掉（多半还在运行）：{0}' -f ($locked -join '、')) -ForegroundColor Yellow
-            Write-Host      '   重启后再运行一次本脚本即可。' -ForegroundColor DarkGray
+            Write-Host '   退出相关程序后重新运行一次本脚本即可清干净。' -ForegroundColor DarkGray
             Add-Problem ('部分条目未能删除: ' + ($locked -join '、'))
         }
     }

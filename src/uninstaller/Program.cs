@@ -681,10 +681,20 @@ namespace DshLauncher.Uninstaller
                 }
                 string cmdExe = Path.Combine(systemRoot, "System32", "cmd.exe");
                 if (!File.Exists(cmdExe)) { return; }
-                string inner = "ping -n 3 127.0.0.1 >nul & rmdir /s /q " + QuoteArgument(tempDir);
+
+                // 延迟删除要**重试**：本进程刚退出时它的 exe 可能还被系统短暂持有，
+                // 单次 rmdir 会删掉内容却留下空目录（实测：安装根旁边的
+                // DshLauncherUninstall 目录卸载后还在，里面是空的）。
+                // 所以循环三次，每次先 ping 等一下再 rmdir；目录真删掉了就提前退出。
+                string loop = "ping -n 3 127.0.0.1 >nul"
+                           + " & rmdir /s /q " + QuoteArgument(tempDir)
+                           + " & ping -n 3 127.0.0.1 >nul"
+                           + " & if exist " + QuoteArgument(tempDir) + " rmdir /s /q " + QuoteArgument(tempDir)
+                           + " & ping -n 3 127.0.0.1 >nul"
+                           + " & if exist " + QuoteArgument(tempDir) + " rmdir /s /q " + QuoteArgument(tempDir);
 
                 // /S /c "<整条命令>"：/S 让 cmd 剥掉最外层一对引号，内层带空格的路径引号才不会被吃掉。
-                ProcessStartInfo psi = new ProcessStartInfo(cmdExe, "/S /c " + QuoteArgument(inner));
+                ProcessStartInfo psi = new ProcessStartInfo(cmdExe, "/S /c " + QuoteArgument(loop));
                 psi.UseShellExecute = false;
                 psi.CreateNoWindow = true;
                 Process.Start(psi);

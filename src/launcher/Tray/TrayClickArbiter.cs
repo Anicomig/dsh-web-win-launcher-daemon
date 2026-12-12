@@ -22,6 +22,8 @@ namespace DshLauncher.Tray
         OpenWeb = 1
     }
 
+    // 线程约定：本类只在托盘的 UI 线程上被调用（托盘的 UI 回调必须留在
+    // UI 线程上，见 AGENTS.md 硬规则），因此内部状态不需要加锁。
     internal sealed class TrayClickArbiter
     {
         /// <summary>默认阈值：与 Windows 默认双击间隔一致。</summary>
@@ -66,8 +68,12 @@ namespace DshLauncher.Tray
 
             if (_hasOpened)
             {
-                // 不做溢出检查：TickCount 约 24.9 天回绕一次，而这里的差值
-                // 永远是「小整数」，无符号差值在回绕点依然正确。
+                // 回绕处理：TickCount 约 24.9 天回绕一次（max → min）。这里的
+                // now - _lastOpenTick 是有符号 int 减法，靠补码运算保证正确：
+                // 两次相距很近的采样即使跨过回绕点，差值依然是正确的小正数。
+                // elapsed >= 0 兜住唯一剩下的情况——真实间隔达到约 2^31 毫秒
+                // （约 24.8 天）时差值变负，那早已远超去抖窗口，按「不是双击」
+                // 处理（重新打开）。
                 int elapsed = now - _lastOpenTick;
                 if (elapsed >= 0 && elapsed < _thresholdMs)
                 {

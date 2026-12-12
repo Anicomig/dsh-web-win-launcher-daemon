@@ -16,6 +16,11 @@ namespace DshLauncher.Tray
         private ContextMenuBuilder _menu;
         private bool _initialized;
 
+        // 左键点击的去抖判定。双击间隔由系统决定（默认 500ms）：两次点击间隔
+        // 小于它就算一次双击，只打开一次网页。
+        private readonly TrayClickArbiter _arbiter =
+            new TrayClickArbiter(SystemInformation.DoubleClickTime);
+
         public event EventHandler RequestExit;
 
         /// <summary>
@@ -46,7 +51,6 @@ namespace DshLauncher.Tray
             // The menu is shown by hand rather than through NotifyIcon.ContextMenuStrip,
             // so it can be anchored by its top-right corner. See ShowAtCursor.
             _notifyIcon.MouseUp += new MouseEventHandler(OnTrayMouseUp);
-            _notifyIcon.DoubleClick += new EventHandler(OnTrayDoubleClick);
         }
 
         private void OnMenuRequestExit(object sender, EventArgs e)
@@ -57,6 +61,14 @@ namespace DshLauncher.Tray
 
         private void OnTrayMouseUp(object sender, MouseEventArgs e)
         {
+            if (e.Button == MouseButtons.Left)
+            {
+                // 左键：立即打开网页（与右键菜单第一项同一实现）。
+                // 双击的第二次点击会被 TrayClickArbiter 去抖掉，不会开第二次。
+                ApplyClickAction(_arbiter.OnLeftMouseUp());
+                return;
+            }
+
             if (e.Button != MouseButtons.Right)
             {
                 return;
@@ -68,13 +80,11 @@ namespace DshLauncher.Tray
             }
         }
 
-        private void OnTrayDoubleClick(object sender, EventArgs e)
+        private void ApplyClickAction(TrayClickAction action)
         {
-            // Double-click is reserved for a future "open GUI" action; for now it
-            // opens the same menu.
-            if (_menu != null)
+            if (action == TrayClickAction.OpenWeb)
             {
-                _menu.ShowAtCursor();
+                if (_menu != null) _menu.OpenWebFromTray();
             }
         }
 

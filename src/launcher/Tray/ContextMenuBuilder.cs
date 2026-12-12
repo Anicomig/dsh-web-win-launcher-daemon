@@ -680,8 +680,29 @@ namespace DshLauncher.Tray
         // submenu hanging over the window the user just opened.
         private void OnOpenWeb(object sender, EventArgs e)
         {
+            DoOpenWeb();
+        }
+
+        /// <summary>
+        /// 「打开网页 / 打开网页应用」的**唯一实现**。
+        ///
+        /// 菜单第一项与托盘左键点击都走这里。两处各写一遍的话，「跟随实际设置」
+        /// 迟早分叉：左键开浏览器、菜单开网页应用，用户点哪边看到的东西不一样。
+        /// </summary>
+        private void DoOpenWeb()
+        {
             CloseMenu();
             Report(_daemon.OpenWeb());
+        }
+
+        /// <summary>
+        /// 托盘左键点击的入口。效果与右键菜单第一项完全相同：
+        /// 跟随 DshLauncher.json 的 openMode —— browser 走默认浏览器，
+        /// app 走 Edge 网页应用。
+        /// </summary>
+        public void OpenWebFromTray()
+        {
+            DoOpenWeb();
         }
 
         // "打开网页": opens the browser explicitly, at the authenticated URL when one

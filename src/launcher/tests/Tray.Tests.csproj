@@ -28,5 +28,6 @@
     -->
     <Compile Include="..\Tray\TrayConfig.cs" Link="TrayConfig.cs" />
     <Compile Include="..\Tray\ShortcutSelfHeal.cs" Link="ShortcutSelfHeal.cs" />
+    <Compile Include="..\Tray\TrayClickArbiter.cs" Link="TrayClickArbiter.cs" />
   </ItemGroup>
 </Project>

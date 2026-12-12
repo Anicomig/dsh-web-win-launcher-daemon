@@ -33,7 +33,7 @@
 双击 `build.cmd`（或 `src\confighost\build.cmd`）。它做四件事：
 清掉框架依赖时代的残留产物 → `dotnet publish` 自包含单文件 →
 把 exe 和 6 个原生 dll 拷进 dev 树 → 报告字节数。版本号取自
-`build\components.json`（唯一真相），不是写死在脚本里。
+`build\version.json`（唯一真相），不是写死在脚本里。
 
 **不会**拷贝 `wwwroot`：页面资产本来就在 `src\confighost\wwwroot`，它同时是发布输入，
 自我复制没有意义。`default-config.ps1` 会连同 `wwwroot\` 一起被复制进 dev 树 ——

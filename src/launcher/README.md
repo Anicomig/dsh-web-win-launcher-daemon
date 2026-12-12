@@ -128,9 +128,9 @@ src\launcher\build.cmd
 编译只用系统自带的 `C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe`，
 **不需要 NuGet、不需要 dotnet SDK**。图标从 `..\..\assets\` 取。
 
-版本号在 `build.cmd` 的 `set VERSION=` 一行；`build\Build-Release.ps1` 会按
-`build\components.json` 生成一份替换过版本号的副本到 `dist\release-meta\tray-build.cmd`
-（发行树的 exe 由它编译，保证文件属性里的版本与清单一致）。
+版本号从 `build\version.json` 读（唯一真相），`build.cmd` 自己取，不写死。
+`build\Build-Release.ps1` 会把 `build.cmd` 复制一份到 `dist\release-meta\tray-build.cmd`，
+并在文件头注释里记下本次构建用的版本号——那份副本是**构建记录**，不是另一个版本来源。
 
 ## 运行
 

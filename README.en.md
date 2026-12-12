@@ -89,7 +89,7 @@ tray menu.
 <install root>\
 ├─ launcher\    DshLauncher.exe + LaunchDshLauncherDaemon.vbs
 ├─ confighost\  DshConfigHost.exe + 6 dlls + wwwroot\ + default-config.ps1
-├─ daemon\      DshLauncherDaemon.exe (+ the version-injected .ps1 copy)
+├─ daemon\      DshLauncherDaemon.exe (+ the source .ps1 copy)
 ├─ plugins\     dsh-get-token-url\        ← optional component
 ├─ log\         dsh_daemon_*.log / web_*.log
 ├─ DshLauncher.lnk          double-click to start the tray
@@ -101,6 +101,27 @@ tray menu.
 There is **no** `scripts\` (the scripts are embedded in the installer and run from
 a temp folder, then deleted), **no** `data\`, and **no** `_backup\` — all user
 data lives in the data directory below.
+
+### Where the logs live
+
+`log\` holds the **current version's** logs; the daemon only writes there:
+
+| File | What it is |
+|---|---|
+| `dsh_daemon_<timestamp>.log` | daemon state transitions, restart events, backoff and errors |
+| `web_<timestamp>.log` | the standard output of dsh web (node) |
+| `日志说明.txt` | a note explaining the naming above |
+
+**Logs from older versions are archived into a subfolder** named
+`log\Legacy_Logs_<version range>\` (e.g. `Legacy_Logs_0.1.0-0.3.0\`). Don't lay
+them back out flat in `log\` — the tray recovers the running process's token by
+scanning `web_*.log` for the `dsh web: http://...?token=...` line, and it lists
+files with `Directory.GetFiles(logDir, "web_*.log")`, which does **not** recurse.
+Flat, the tray would treat old logs as candidates and hand back a token that
+has long expired (the token rotates on every dsh restart). In a subfolder it
+cannot see them at all.
+
+Deleting the whole `log\` directory breaks nothing; the daemon recreates it.
 
 ### Where user data lives
 
@@ -340,11 +361,13 @@ src\tools\        pathprobe\ (path probe) + test-page-logic.mjs (headless page-l
 src\uninstaller\  the C# carrier for uninstall.exe (.NET 8 single file, embeds two ps1 files)
 scripts\          Install / Fixed / Initialization / Uninstall / Migrate / _Common.ps1
                   + the four .cmd wrappers + tests\ (Run-Tests.ps1 etc.)
-build\            components.json (component manifest, single source of truth),
-                  Build-Release.ps1, Check-Toolchain.ps1, installer\ (generated .iss + two hand-written fragments)
+build\            version.json (the version, single source of truth), components.json
+                  (the component manifest), Build-Release.ps1, Bump-Version.ps1,
+                  Check-Toolchain.ps1, installer\ (generated .iss + two hand-written fragments)
 plugins\          dsh-get-token-url (git submodule)
 assets\           tray icons (*.ico)
-docs\             user documentation
+docs\             user documentation; docs\archive\ holds superseded designs
+                  (not the current implementation)
 dist\             build output (gitignored): dev-install\, release\, installer\Install.exe
 tools\            third-party toolchain (gitignored), e.g. innosetup\
 releases\         local archive of old release zips (gitignored)
@@ -376,13 +399,31 @@ powershell -NoProfile -ExecutionPolicy Bypass -File build\Build-Release.ps1
 It assembles the release tree (`dist\release\`) from `build\components.json`,
 generates `build\installer\DshLauncher.iss`, calls `tools\innosetup\ISCC.exe`,
 and writes **`dist\installer\Install.exe`**. The version comes from
-`build\components.json`'s `version` (override temporarily with `-Version`).
+`build\version.json`'s `version` (override temporarily with `-Version`).
 
 Useful switches: `-Out <dir>`, `-Version <v>`, `-SkipPlugins`,
 `-EmitIssOnly` (regenerate the `.iss` only), `-CheckIss` (verify the committed
 `.iss` matches the generator byte for byte). Before building you can run
 `build\Check-Toolchain.ps1`, which checks dotnet / csc / ps2exe / iscc / the
 repository's integrity level / whether `uninstall.exe` is stale.
+
+### Bumping the version
+
+The version lives in exactly one place, `build\version.json`. Use the script
+rather than editing files by hand:
+
+```powershell
+# edit version.json only, then print the commands to run
+powershell -NoProfile -ExecutionPolicy Bypass -File build\Bump-Version.ps1 -Version 0.5.0
+
+# edit it and run all four build chains (three components + the installer)
+powershell -NoProfile -ExecutionPolicy Bypass -File build\Bump-Version.ps1 -Version 0.5.0 -Build
+```
+
+It also updates the "current version" line in `AGENTS.md` and `README.md`, and
+finally reads the **FileVersion back out of every artifact** and compares it.
+That last step is not optional: the version is baked into the PE resources at
+build time, so changing the JSON without rebuilding leaves the exes alone.
 
 ## Known Windows pitfalls (and why this project is shaped the way it is)
 
@@ -432,17 +473,27 @@ node --test src\tools\test-page-logic.mjs                # 16
 
 ## Version
 
-Current release: **v0.3.0**, from `build\components.json`'s `version` — the single
-source of truth.
+Current release: **v0.4.0**, from `build\version.json`'s `version` — the single
+source of truth. Use `build\Bump-Version.ps1` to change it (see
+"Bumping the version" above).
 
 | Component | Version | Where to look |
 |---|---|---|
-| Tray `DshLauncher.exe` | 0.3.0.0 | File properties → Details |
-| Daemon `DshLauncherDaemon.exe` | 0.3.0 | File properties, or the `Version:` line in its startup log |
+| Tray `DshLauncher.exe` | 0.4.0.0 | File properties → Details |
+| Daemon `DshLauncherDaemon.exe` | 0.4.0 | File properties, or the `Version:` line in its startup log |
+| Config host `DshConfigHost.exe` | 0.4.0.0 | File properties → Details |
 | Plugin `dsh-get-token-url` | 0.2.0 | Plugin details page, or `package.json` |
 
-The three version independently: the plugin has its own repository and its own
-version line.
+The first three share **one product version**: they are installed, upgraded and
+uninstalled together and share one config file, so there is no scenario where
+only one of them is upgraded — separate version numbers would only create
+confusion. The plugin is a separate repository
+([dsh-get-token-url](https://github.com/Anicomig/dsh-get-token-url)) with its
+own version line.
+
+The daemon's version comes from **its own exe's PE resource** (written by
+PS2EXE at build time), not from a literal in the script — so the file
+properties and the log line can never disagree.
 
 ## License
 

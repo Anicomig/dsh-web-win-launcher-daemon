@@ -33,8 +33,10 @@ Windows 上守护 `dsh web`（DeepSeek Harness Web GUI）的守护进程，已�
 | `scripts\_Common.ps1` | 上面五个脚本的共用函数库（路径规则、`install.json`、快捷方式、体检） |
 | `scripts\*.cmd` | `Install.cmd` / `Initialization.cmd` / `uninstall.cmd` / `Fixed.cmd`，四个纯 ASCII 薄包装 |
 | `scripts\tests\` | PowerShell 测试套件（`Run-Tests.ps1` 入口，884 条断言） |
-| `build\components.json` | **组件清单，版本号与打包内容的唯一真相** |
+| `build\version.json` | **版本号与 `appId` 的唯一真相** |
+| `build\components.json` | 组件清单（id / name / source / runtime），打包内容的唯一真相 |
 | `build\Build-Release.ps1` | 组装发行树 + 生成 `.iss` + 调 iscc → `dist\installer\Install.exe` |
+| `build\Bump-Version.ps1` | 改版本号的唯一入口：改 `version.json` → 跑四条构建链 → 回读产物版本核对 |
 | `build\Check-Toolchain.ps1` | 前置检查：dotnet / csc / ps2exe / iscc / 仓库完整性级别 / `uninstall.exe` 是否过期 |
 | `build\installer\` | `DshLauncher.iss`（生成物）+ `code.iss` / `messages.iss`（手写片段） |
 | `assets\` | 托盘图标 `DshLauncher.ico` / `DshLauncher_light.ico` 与其来源 `original.svg` |

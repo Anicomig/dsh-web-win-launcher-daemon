@@ -105,6 +105,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File build\Bump-Version.ps1 -Vers
 - 安装根 = 组件 exe 目录的上一级。日志在 `<安装根>\log\`。
   用户数据在 `%APPDATA%\DshLauncher\`（dev 树是 `<根>\data\`，靠**目录存在**判定，
   不是环境变量）。详见 `docs\path-rules.md`。
+- **`<安装根>\log\` 根下只放当前版本的日志。** 旧版日志归档到
+  `<安装根>\log\Legacy_Logs_<版本区间>\` 子目录（如 `Legacy_Logs_0.1.0-0.3.0\`），
+  **不要平铺回 `log\` 根**——托盘靠扫 `web_*.log` 里 `dsh web: ...?token=...`
+  那一行拿当前进程令牌，而 `WebTokenReader.NewestLogs` 用
+  `Directory.GetFiles(logDir, "web_*.log")`，**不递归**。平铺会让托盘把旧日志
+  当候选，拿到一个早已失效的 token（token 每次 dsh 重启都轮换）。
 
 ### Inno Setup / Pascal Script（踩过一圈）
 
@@ -231,7 +237,8 @@ tools\            第三方工具链（gitignored，注意 .gitignore 里锚定�
 判断安装/修复/卸载）与两个纯机械动作，不重写任何业务。
 
 **唯一实现原则**：卸载逻辑只有 `scripts\Uninstall.ps1` 一份，`uninstall.exe`
-是载体不是第二份实现；组件清单只有 `build\components.json` 一份。
+是载体不是第二份实现；组件清单只有 `build\components.json` 一份，版本号只有
+`build\version.json` 一份。
 
 ---
 
@@ -259,5 +266,9 @@ tools\            第三方工具链（gitignored，注意 .gitignore 里锚定�
 | `2026-12-04-layout-restructure.md` | B0–B2：目录重构 |
 | `2026-12-04-installer.md` | B3–B4：安装器与卸载器 |
 | `2026-12-08-graceful-exit.md` | C1–C7：礼貌退出 |
+
+`docs\archive\` 下是**已废弃**的设计与计划（如 `2026-09-12-rust-daemon\` 的
+Rust 版守护进程方案）——留着是为了说明「为什么没走那条路」，**不是当前实现**，
+改代码前别照着它做。
 
 接手新工作时先读 `interfaces.md` §0——那里有约 23 条环境规则，都是从失败里总结出来的。

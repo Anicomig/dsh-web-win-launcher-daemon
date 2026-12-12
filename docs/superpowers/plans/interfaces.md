@@ -62,8 +62,11 @@
 9. **发行树的 `launcher\` 里没有两个自启 `.lnk` 源文件**（它们是安装期生成的）。
    它们由 `Install.ps1` 运行时创建。**A6 的 `.iss` 不得把 `launcher\*.lnk` 列为 `[Files]` 源** ——
    否则 iscc 因源缺失失败。发行树里 `launcher\` 只有 `DshLauncher.exe` + `LaunchDshLauncherDaemon.vbs`。
-10. **发行树的 `daemon\` 里有 `DshLauncherDaemon.ps1`**（源码副本，用于承载注入后的版本号；
-    ps2exe 产物无法事后打补丁）。这是**有意的**，不是多余文件。
+10. **发行树的 `daemon\` 里有 `DshLauncherDaemon.ps1`**（源码副本）。
+    **2026-12-08 起它不再承载注入的版本号** —— 版本改由 exe 自身的 PE 资源提供
+    （PS2EXE `-version` 在构建时写入，脚本运行时用 `FileVersionInfo` 读回），
+    所以发行树里的 `.ps1` 是**原样复制**，与源码树逐字节相同。
+    这**仍然是有意的**，不是多余文件。
 11. **测试统一入口已就位（T4 起）**：所有任务的红绿阶段一律用
     `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1 [-Filter <名字>]`。
     不要再手写 dot-source 的单文件命令。
@@ -117,6 +120,14 @@
     **A6 的 `[Run]` 调 `Install.ps1` 时不要传 `-DataDir`**，否则发行安装会写进安装根而不是 APPDATA。
 23. **`Get-TemplatePath` / `Write-DefaultsJsonFromTemplate` 的签名是 `-Layout`，不是 `-Root`**
     （T10 改的）。B3 计划里写成 `-Root` 的地方按 `-Layout` 实现。
+24. **`<安装根>\log\` 根下只放当前版本的日志；旧版日志归档到子目录**
+    `log\Legacy_Logs_<版本区间>\`（如 `Legacy_Logs_0.1.0-0.3.0\`），**不要平铺回根下**。
+    理由：托盘靠扫 `web_*.log` 里 `dsh web: ...?token=...` 那一行拿当前进程令牌，
+    而 `WebTokenReader.NewestLogs` 用 `Directory.GetFiles(logDir, "web_*.log")`，
+    **不递归**。平铺会让托盘把旧日志当候选，拿到早已失效的 token
+    （token 每次 dsh 重启都轮换）。子目录里则一定扫不到。
+    另注：`<安装根>\log\web_*.log` 会被活着的 node 锁住（句柄由 node 继承，
+    守护进程退出后仍不释放），所以归档时**只能复制、不能移动**，且不得结束 node。
 
 ---
 
@@ -183,7 +194,8 @@
 | **T2** | `src/launcher/build.cmd` | 产出 `dist\dev-install\launcher\DshLauncher.exe`；接受可选 `-Out <dir>` |
 | | `src/confighost/build.cmd` | 产出 `dist\dev-install\confighost\`：`DshConfigHost.exe` + **6 个 dll** + `wwwroot\` + `default-config.ps1`；接受可选 `-Out <dir>`。**6 个 dll 的确切名单见 §1.4 `components.json` 的 confighost.runtime**（`WebView2Loader` `D3DCompiler_47_cor3` `PenImc_cor3` `PresentationNative_cor3` `vcruntime140_cor3` `wpfgfx_cor3`） |
 | | `src/daemon/build.cmd` | 产出 `dist\dev-install\daemon\DshLauncherDaemon.exe`；接受可选 `-Out <dir>`。**必须带 `-noError`，且编译后检查产物存在性** |
-| **T3** | `build/components.json` | 结构见 §1.4。**`version` 当前 = `0.3.0`**；`appId` = `{D5A7E2C1-4B93-4F08-9E6D-3A1B7C5D8E24}`（固定） |
+| **T3** | `build/components.json` | 结构见 §1.4——**只有 `components` 数组**。`version` / `appId` 已于 2026-12-08 拆到 `build/version.json`（见 §1.4b）。`appId` = `{D5A7E2C1-4B93-4F08-9E6D-3A1B7C5D8E24}`（固定） |
+| | `build/version.json` | 结构见 §1.4b。**`version` 当前 = `0.4.0`**；`appId` 固定。发版用 `build/Bump-Version.ps1` |
 | | `build/Build-Release.ps1` | `-Out <dir>`（默认 `dist\release`）、`-Version <v>`（默认取 manifest）、`-SkipPlugins`。产出：发行树（`launcher\` `confighost\` `daemon\` `plugins\` `log\`）+ **`<-Out 的父目录>\release-meta\version.txt`** + 同目录 `tray-build.cmd`。**发行树不得含 `data\` / `scripts\` / `autostart\`**。含 `-Out` 安全闸（拒绝仓库根及其祖先）与产物的 `icacls /setintegritylevel Medium` |
 | **T4** | `scripts/tests/Run-Tests.ps1` | `-Filter <子串>`。跑同目录所有 `*.Tests.ps1`（排序，排除 `TestFramework.ps1`），每个文件打印 `── <name>` 与 `断言 N 条，失败 M 条`，结尾打印总计；任一失败 → 退出码 1；**无匹配文件 → 打印「（没有匹配的测试文件）」且退出码 0**。**当前全集：143 条断言** |
 | | `scripts/tests/TestFramework.ps1` | **11 个函数全部就位**（签名见下）。`Get-TestSummary` → `@{Failures=<int>; Assertions=<int>}`。断言**永不抛异常** |
@@ -226,10 +238,10 @@ Get-TestSummary       ()                                           # @{Failures=
 
 ### 1.4 `build/components.json` 结构
 
+组件清单**只管组件**。版本号与 `appId` 在 `build/version.json`（见 §1.4b）。
+
 ```json
 {
-  "version": "0.3.0",
-  "appId": "{D5A7E2C1-4B93-4F08-9E6D-3A1B7C5D8E24}",
   "components": [
     { "id": "launcher",   "name": "启动托盘", "source": "src/launcher",
       "defaultSelected": true,
@@ -249,7 +261,31 @@ Get-TestSummary       ()                                           # @{Failures=
 }
 ```
 
-> `appId` **必须固定**（Inno 靠它识别"已安装"）。字段名 `defaultSelected`（不是 `optional`）。
+> 字段名 `defaultSelected`（不是 `optional`）。
+
+### 1.4b `build/version.json` 结构
+
+版本号与产品元数据的**唯一真相**（2026-12-08 从 `components.json` 拆出，
+理由与实测见 §5）。
+
+```json
+{
+  "version": "0.4.0",
+  "appId": "{D5A7E2C1-4B93-4F08-9E6D-3A1B7C5D8E24}",
+  "productName": "DSH Web Launcher",
+  "publisher": "DSH"
+}
+```
+
+> `appId` **必须固定**（Inno 靠它识别"已安装"）。
+>
+> `version` 是**产品版本**，托盘/配置窗口/守护进程三者共用（它们一起装、一起卸、
+> 共享同一份配置，不存在只升级其一的场景）。插件有独立仓库与独立版本线。
+>
+> 改版本号用 `build/Bump-Version.ps1`：它改这个文件、同步文档里的"当前版本"、
+> 跑四条构建链，最后**回读四个产物的 FileVersion 逐个核对**。
+> 版本是**构建时封进 PE 资源**的——改 JSON 不重编译，exe 的版本不会变。
+
 
 ### 1.5 `Get-Layout` 返回字段（22 个）
 
@@ -2685,3 +2721,57 @@ powershell -NoProfile -ExecutionPolicy Bypass -File build\Bump-Version.ps1 -Vers
 
 **测试**：`BuildRelease.Tests.ps1` 与 `InnoScript.Tests.ps1` 不再硬编码版本号，
 改为从 `version.json` 读期望值。基线仍是 **884 / 0**（断言数没变，只是期望值来源变了）。
+---
+
+## §6 旧版日志归档（2026-12-08）
+
+**问题**：`log\` 里堆了 v0.1.0 到 v0.3.0 的全部日志（339 个文件），加上旧安装目录
+`F:\Users\Anicomig\Instructions\dsh-web-launcher-daemon\log` 里的 304 个。
+用户要求归档，命名模板为 `Legacy_Logs_<版本区间>`。
+
+**为什么必须放子目录、不能平铺**（这是本节唯一的硬约束）：
+
+托盘靠扫 `web_*.log` 里 `dsh web: http://...?token=...` 那一行来拿**当前进程**
+的令牌——token 每次 dsh 重启都轮换，旧 token 对已退出的进程一文不值。
+`WebTokenReader.NewestLogs` 用的是：
+
+```csharp
+foreach (string path in Directory.GetFiles(logDirectory, "web_*.log"))
+```
+
+**不递归**。所以：
+- 平铺 → 托盘把旧日志当候选，很可能返回失效 token；
+- 子目录 → 一定扫不到。
+
+**实测结果**：
+
+| 项 | 值 |
+|---|---|
+| 归档目录 | `<安装根>\log\Legacy_Logs_0.1.0-0.3.0\` |
+| 文件数 | 340（`dsh_daemon_*` 79 + `web_*` 259 + 2 个说明文件） |
+| 总大小 | 0.84 MB |
+| 时间跨度 | 2026-10-12 17:58 ~ 2026-12-08 18:04 |
+
+**版本归属是实测的**，不是推的——守护日志里带 `Version:` 行：
+
+| 版本 | 守护日志 | 时间范围 |
+|---|---|---|
+| v0.1.0 | 66 个（那一代还不记版本行） | 2026-10-12 ~ 2026-11-28 |
+| v0.2.0 | 2 个 | 2026-11-29 16:43 ~ 16:58 |
+| v0.3.0 | 11 个 | 2026-11-29 21:04 ~ 2026-12-08 11:49 |
+
+三个分界与 git tag 完全对上（`v0.1.0`→2026-10-12、`v0.2.0`→2026-11-29 16:43、
+`v0.3.0`→2026-11-29 21:04）。
+
+**踩到的坑**：
+
+1. **被 node 锁住的文件只能复制、不能移动。** `web_2026-12-08-11-49_04.log`
+   的原件仍在旧安装目录：node 继承的 `-RedirectStandardOutput` 句柄在守护进程
+   退出后**仍未释放**。按「node 一律不碰」的规矩没有结束任何 node 进程，
+   只是把内容复制进归档目录，原件留着（node 退出后即可删）。
+2. **`Set-Content -Encoding UTF8` 在 pwsh 7 不写 BOM，在 PS 5.1 写。**
+   守护进程用 PS 5.1 生成 `日志说明.txt`（带 BOM），归档说明如果用 pwsh 7 写
+   就会不带 BOM——两份同类文件编码不一致。用 .NET API 显式写 `UTF8Encoding($true)`。
+3. **旧安装目录与新安装目录的日志会重叠**：v0.2.0 / v0.3.0 有两个来源
+   （旧安装目录 `Instructions\...` 与现安装根 `F:\Programs\DshLauncher`），
+   合并前要按文件名查重（本次只有 `日志说明.txt` 重名，内容逐字节相同）。

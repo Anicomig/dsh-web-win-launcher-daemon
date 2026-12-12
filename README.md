@@ -76,7 +76,7 @@
 <安装根>\
 ├─ launcher\    DshLauncher.exe + LaunchDshLauncherDaemon.vbs
 ├─ confighost\  DshConfigHost.exe + 6 个 dll + wwwroot\ + default-config.ps1
-├─ daemon\      DshLauncherDaemon.exe（+ 注入了版本号的 .ps1 副本）
+├─ daemon\      DshLauncherDaemon.exe（+ 源码 .ps1 副本）
 ├─ plugins\     dsh-get-token-url\        ← 可选组件
 ├─ log\         dsh_daemon_*.log / web_*.log
 ├─ DshLauncher.lnk          双击启动托盘
@@ -87,6 +87,25 @@
 
 安装根里**没有** `scripts\`（脚本由安装包内嵌，装完从临时目录执行后即删）、
 **没有** `data\`、**没有** `_backup\`——用户数据全在下面的数据目录。
+
+### 日志在哪
+
+`log\` 根下是**当前版本**的日志，守护进程只往这里写：
+
+| 文件 | 内容 |
+|---|---|
+| `dsh_daemon_<时间戳>.log` | 守护进程状态切换、重启事件、退避与错误 |
+| `web_<时间戳>.log` | dsh web（node）的标准输出 |
+| `日志说明.txt` | 上面这些命名的说明 |
+
+**旧版本的日志归档到子目录** `log\Legacy_Logs_<版本区间>\`（例如
+`Legacy_Logs_0.1.0-0.3.0\`），别把它们平铺回 `log\` 根目录——托盘靠扫
+`web_*.log` 里 `dsh web: http://...?token=...` 那一行来拿当前进程的令牌，
+而它取文件用的是 `Directory.GetFiles(logDir, "web_*.log")`，**不递归**。
+平铺的话托盘会把旧日志当候选，拿到一个早已失效的 token（token 每次 dsh
+重启都会轮换）。放在子目录里就一定扫不到。
+
+整个 `log\` 目录删掉不影响任何功能，守护进程会自己重建。
 
 ### 用户数据在哪
 
@@ -297,11 +316,12 @@ src\tools\        pathprobe\（路径探针）+ test-page-logic.mjs（页面纯�
 src\uninstaller\  uninstall.exe 的 C# 载体（.NET 8 单文件，内嵌两个 ps1）
 scripts\          Install / Fixed / Initialization / Uninstall / Migrate / _Common.ps1
                   + 四个 .cmd 包装 + tests\（Run-Tests.ps1 等）
-build\            components.json（组件清单，唯一真相）、Build-Release.ps1、
-                  Check-Toolchain.ps1、installer\（生成的 .iss + 两个手写片段）
+build\            version.json（版本号唯一真相）、components.json（组件清单）、
+                  Build-Release.ps1、Bump-Version.ps1、Check-Toolchain.ps1、
+                  installer\（生成的 .iss + 两个手写片段）
 plugins\          dsh-get-token-url（git submodule）
 assets\           托盘图标 *.ico
-docs\             使用文档
+docs\             使用文档；docs\archive\ 是已废弃的旧方案（不是当前实现）
 dist\             构建产物（gitignored）：dev-install\、release\、installer\Install.exe
 tools\            第三方工具链（gitignored），例如 innosetup\
 releases\         本地归档的旧发布 zip（gitignored）
@@ -339,6 +359,22 @@ powershell -NoProfile -ExecutionPolicy Bypass -File build\Build-Release.ps1
 `-EmitIssOnly`（只重新生成 `.iss`）、`-CheckIss`（校验仓库里的 `.iss` 与生成结果逐字节一致）。
 构建前可以先跑 `build\Check-Toolchain.ps1` 检查 dotnet / csc / ps2exe / iscc /
 仓库完整性级别 / `uninstall.exe` 是否过期。
+
+### 改版本号
+
+版本号只写在 `build\version.json` 一处。改用这个脚本，别手动改：
+
+```powershell
+# 只改 version.json，并打印后续要跑的命令
+powershell -NoProfile -ExecutionPolicy Bypass -File build\Bump-Version.ps1 -Version 0.5.0
+
+# 改完直接跑完四条构建链（三个组件 + 安装包）
+powershell -NoProfile -ExecutionPolicy Bypass -File build\Bump-Version.ps1 -Version 0.5.0 -Build
+```
+
+它会顺带同步 `AGENTS.md` 与 `README.md` 里那句「当前版本」，并在最后**回读四个
+产物的 FileVersion 逐个核对**——版本号是构建时封进 PE 资源的，改完 JSON 不重编译
+的话 exe 不会变，所以这一步是必须的。
 
 ## 已知的 Windows 坑（也是本项目长成这样的原因）
 
@@ -384,14 +420,22 @@ node --test src\tools\test-page-logic.mjs                # 16 条
 ## 版本
 
 当前版本：**v0.4.0**，唯一来源是 `build\version.json` 的 `version`。
+改版本号用 `build\Bump-Version.ps1`（见上文「改版本号」）。
 
 | 组件 | 版本 | 在哪看 |
 |---|---|---|
-| 托盘 `DshLauncher.exe` | 0.3.0.0 | 文件属性 → 详细信息 |
-| 守护进程 `DshLauncherDaemon.exe` | 0.3.0 | 文件属性，或启动日志第二行 `Version:` |
+| 托盘 `DshLauncher.exe` | 0.4.0.0 | 文件属性 → 详细信息 |
+| 守护进程 `DshLauncherDaemon.exe` | 0.4.0 | 文件属性，或启动日志第二行 `Version:` |
+| 配置窗口 `DshConfigHost.exe` | 0.4.0.0 | 文件属性 → 详细信息 |
 | 插件 `dsh-get-token-url` | 0.2.0 | 插件页详情，或 `package.json` |
 
-三者独立演进：插件有它自己的仓库与版本线。
+前三个是**同一个产品版本**——它们一起安装、一起卸载、共享同一份配置文件，
+不存在「只升级其中一个」的场景，所以不分开编版本号。插件是独立仓库
+（[dsh-get-token-url](https://github.com/Anicomig/dsh-get-token-url)），
+有自己的版本线。
+
+守护进程的版本号来自它**自己 exe 的 PE 资源**（构建时由 PS2EXE 写入），
+不是脚本里的字面量——所以文件属性和日志里那一行永远一致。
 
 ## 许可
 

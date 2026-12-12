@@ -110,6 +110,7 @@
   - `DshLauncher.Tray.TrayClickAction`（enum，C# 5）：`None = 0` / `OpenWeb = 1`
   - `DshLauncher.Tray.TrayClickArbiter`（`internal sealed class`）：
     - `TrayClickArbiter()` —— 用默认时钟与默认阈值 500ms
+    - `TrayClickArbiter(int thresholdMs)` —— 默认时钟 + 指定阈值（托盘用这个）
     - `TrayClickArbiter(Func<int> clock, int thresholdMs)` —— 测试用：注入时钟与阈值
     - `TrayClickAction OnLeftMouseUp()`
   - 语义：**第一次**左键抬起 → `OpenWeb`（**立即**，不等任何定时器）；
@@ -135,6 +136,8 @@ namespace DshLauncher.Tray
     internal sealed class TrayClickArbiter
     {
         internal TrayClickArbiter() { }
+
+        internal TrayClickArbiter(int thresholdMs) { }
 
         internal TrayClickArbiter(Func<int> clock, int thresholdMs) { }
 
@@ -293,6 +296,12 @@ namespace DshLauncher.Tray
         {
         }
 
+        /// <param name="thresholdMs">去抖窗口（毫秒）。</param>
+        internal TrayClickArbiter(int thresholdMs)
+            : this(null, thresholdMs)
+        {
+        }
+
         /// <param name="clock">毫秒时钟；传 null 用 <see cref="Environment.TickCount"/>。</param>
         /// <param name="thresholdMs">去抖窗口；小于 0 按 0 处理。</param>
         internal TrayClickArbiter(Func<int> clock, int thresholdMs)
@@ -421,7 +430,7 @@ a) 字段区加一行（在 `_initialized` 之后）：
         // 左键点击的去抖判定。双击间隔由系统决定（默认 500ms）：两次点击间隔
         // 小于它就算一次双击，只打开一次网页。
         private readonly TrayClickArbiter _arbiter =
-            new TrayClickArbiter(null, SystemInformation.DoubleClickTime);
+            new TrayClickArbiter(SystemInformation.DoubleClickTime);
 ```
 
 b) `Initialize()` 里**删掉**这一行：
@@ -664,6 +673,7 @@ b) 文件末尾新增 **§7**：
 **签名**（下游只信这一份）：
 - `DshLauncher.Tray.TrayClickAction`：`None` / `OpenWeb`
 - `DshLauncher.Tray.TrayClickArbiter`：`TrayClickArbiter()` /
+  `TrayClickArbiter(int thresholdMs)` /
   `TrayClickArbiter(Func<int> clock, int thresholdMs)` / `OnLeftMouseUp()`
 - `DshLauncher.Tray.ContextMenuBuilder.OpenWebFromTray()`：左键入口，
   与菜单第一项共用 `DoOpenWeb()` 这**唯一实现**

@@ -273,12 +273,15 @@ Get-TestSummary       ()                                           # @{Failures=
 
 ```json
 {
-  "version": "0.4.0",
+  "version": "0.4.1",
   "appId": "{D5A7E2C1-4B93-4F08-9E6D-3A1B7C5D8E24}",
   "productName": "DSH Web Launcher",
   "publisher": "DSH"
 }
 ```
+
+> 上面的 `version` 是**示例当前值**；唯一真相仍是 `build\version.json` 本身。
+> 发版时它由 `Bump-Version.ps1` 改，本表不随版本自动同步（L4 记录里已列为已知滞后项）。
 
 > `appId` **必须固定**（Inno 靠它识别"已安装"）。
 >

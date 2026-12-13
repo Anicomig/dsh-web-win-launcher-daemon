@@ -151,6 +151,10 @@
 | `打开网页 (3080)` | 用系统默认浏览器打开 `http://127.0.0.1:<端口>/` |
 | `打开网页应用 (3080)` | 用已安装的 Edge 网页应用开独立窗口（`msedge --app-id=<id>`，无地址栏，像桌面应用） |
 
+托盘图标**左键单击**就是这个动作（与右键菜单第一项完全一样）：
+`browser` 开默认浏览器，`app` 开 Edge 网页应用。单击立即生效，
+切换打开方式后下一次左键即生效，不需要重启托盘。
+
 **切换即生效，不需要点保存**——这一项存在 `%APPDATA%\DshLauncher\DshLauncher.json` 里
 （不在 `.ps1` 配置里），托盘每次右键都重新读该文件，所以菜单文本跟着变、
 不用重启托盘。
@@ -410,7 +414,7 @@ confighost\DshConfigHost.exe --print-env         :: 打印解析出的安装根�
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1
 
 # 组件级
-dotnet test src\launcher\tests\Tray.Tests.csproj        # 32 条
+dotnet test src\launcher\tests\Tray.Tests.csproj        # 37 条
 dotnet test src\confighost\tests\ConfigHost.Tests.csproj # 48 条
 node --test src\tools\test-page-logic.mjs                # 16 条
 ```
@@ -424,9 +428,9 @@ node --test src\tools\test-page-logic.mjs                # 16 条
 
 | 组件 | 版本 | 在哪看 |
 |---|---|---|
-| 托盘 `DshLauncher.exe` | 0.4.0.0 | 文件属性 → 详细信息 |
-| 守护进程 `DshLauncherDaemon.exe` | 0.4.0 | 文件属性，或启动日志第二行 `Version:` |
-| 配置窗口 `DshConfigHost.exe` | 0.4.0.0 | 文件属性 → 详细信息 |
+| 托盘 `DshLauncher.exe` | 0.4.1.0 | 文件属性 → 详细信息 |
+| 守护进程 `DshLauncherDaemon.exe` | 0.4.1 | 文件属性，或启动日志第二行 `Version:` |
+| 配置窗口 `DshConfigHost.exe` | 0.4.1.0 | 文件属性 → 详细信息 |
 | 插件 `dsh-get-token-url` | 0.2.0 | 插件页详情，或 `package.json` |
 
 前三个是**同一个产品版本**——它们一起安装、一起卸载、共享同一份配置文件，

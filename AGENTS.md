@@ -38,7 +38,7 @@ dotnet test src\confighost\tests\ConfigHost.Tests.csproj
 node --test src\tools\test-page-logic.mjs
 ```
 
-**当前基线：PS 884 / 托盘 32 / ConfigHost 48 / node 16，全部 0 失败。**
+**当前基线：PS 884 / 托盘 37 / ConfigHost 48 / node 16，全部 0 失败。**
 
 任何一条变红，先修它，不要往上叠新功能。**基线红了还说"已完成"是这里最严重的问题。**
 

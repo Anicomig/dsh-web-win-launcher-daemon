@@ -137,10 +137,13 @@
 
 | 套件 | 命令 | 断言数 |
 |---|---|---|
-| PowerShell | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1` | **841**（BuildRelease 71 / DaemonPaths 54 / E2E 83 / Framework 40 / InnoScript 33 / Installer 21 / InstallJson 13 / Layout 30 / Migrate 35 / PathParity 345 / Scripts 76 / Toolchain 5 / UninstallCarrier 26 / UninstallReg 9） |
-| 托盘 C# | `dotnet test src\launcher\tests\Tray.Tests.csproj` | **32**（16 路径 + 8 TrayConfig + 5 ShortcutSelfHeal + 3 ComponentPresence） |
+| PowerShell | `powershell -NoProfile -ExecutionPolicy Bypass -File scripts\tests\Run-Tests.ps1` | **884**（BuildRelease 71 / DaemonPaths 59 / E2E 83 / ExitSignal 17 / Framework 40 / InnoScript 36 / Installer 21 / InstallJson 13 / Layout 30 / Migrate 35 / PathParity 345 / Scripts 76 / Toolchain 5 / UninstallCarrier 26 / UninstallGraceful 18 / UninstallReg 9） |
+| 托盘 C# | `dotnet test src\launcher\tests\Tray.Tests.csproj` | **37**（16 路径 + 8 TrayConfig + 5 ShortcutSelfHeal + 3 ComponentPresence + 5 点击去抖） |
 | ConfigHost C# | `dotnet test src\confighost\tests\ConfigHost.Tests.csproj` | **48**（19 原有 + 11 路径 + 18 T9 AppEnv） |
 | 页面逻辑 | `node --test src\tools\test-page-logic.mjs` | **16** |
+
+> 托盘 32 → **37**（2026-12-12 托盘左键点击）：新增 5 条点击去抖断言
+> （`TrayClickArbiterTests.cs`，纯逻辑仲裁器，见 §7）；其余三套不变。
 
 > 新增测试只会让数字变大。**任何一条变绿为红都是回归，必须修。**
 
@@ -2775,3 +2778,156 @@ foreach (string path in Directory.GetFiles(logDirectory, "web_*.log"))
 3. **旧安装目录与新安装目录的日志会重叠**：v0.2.0 / v0.3.0 有两个来源
    （旧安装目录 `Instructions\...` 与现安装根 `F:\Programs\DshLauncher`），
    合并前要按文件名查重（本次只有 `日志说明.txt` 重名，内容逐字节相同）。
+
+---
+
+## §7 托盘左键点击（L1–L4，2026-12-12）
+
+按 §2 模板记录 L1–L4。**签名**（下游只信这一份）：
+
+- `DshLauncher.Tray.TrayClickAction`：`None` / `OpenWeb`
+- `DshLauncher.Tray.TrayClickArbiter`：`TrayClickArbiter()` /
+  `TrayClickArbiter(int thresholdMs)` /
+  `TrayClickArbiter(Func<int> clock, int thresholdMs)` / `OnLeftMouseUp()`
+- `DshLauncher.Tray.ContextMenuBuilder.OpenWebFromTray()`：左键入口，
+  与菜单第一项共用 `DoOpenWeb()` 这**唯一实现**
+
+**交互语义（用户选定）**：左键单击立即开网页；双击只开一次且**不再弹菜单**，
+菜单只由右键唤出。
+
+**基线**：托盘 32 → 37；其余三套不变（PS 884 / ConfigHost 48 / node 16）。
+
+### L1 记录（纯逻辑去抖仲裁器）
+
+状态：完成
+提交：`7967cd8` feat(tray): add a pure-logic debounce arbiter for tray left clicks
+
+#### 与主表一致的部分
+- `DshLauncher.Tray.TrayClickAction`：`None = 0` / `OpenWeb = 1`，`internal enum`：一致
+- `DshLauncher.Tray.TrayClickArbiter`（`internal sealed class`）三个构造函数
+  `()` / `(int thresholdMs)` / `(Func<int> clock, int thresholdMs)`：一致
+  （负阈值按 0 处理；时钟传 null 用 `Environment.TickCount`）
+- `OnLeftMouseUp()` → 第一次立即返回 `OpenWeb`，落在去抖窗口内的再次抬起返回 `None`：一致
+- 纯逻辑、不引用 WinForms：一致（托盘与测试工程都按 `<Compile Include>` 源文件副本编入，
+  **没有 `InternalsVisibleTo`**——测试与产品代码同程序集，所以 `internal` 可见）
+
+#### 与主表不一致的部分（必须逐条列出）
+- **不存在** `HasPendingClick` 之类的公开状态成员。主表只认上方的签名清单；
+  实例状态是私有的 `_hasOpened` / `_lastOpenTick`，下游不要假设有别的查询接口。
+- 阈值默认值 500 ms 只是 `DefaultThresholdMs` 常量；**托盘实际用的是
+  `SystemInformation.DoubleClickTime`**（见 L2），不是这个常量。
+
+#### 主表未覆盖但下游可能需要知道的
+- `internal const int DefaultThresholdMs = 500`。
+- `TickCount` 回绕处理：有符号 int 减法靠补码保证跨回绕点的小间隔仍正确；
+  真实间隔达到约 2^31 ms（约 24.8 天）时差值变负，按「不是双击」重新打开。
+- 去抖窗口**从上一次「打开网页」滑起**，不是从第一次按下起：连续轻点会把
+  窗口一直往后推，这是选定的语义（每次窗口外的点击都开网页）。
+- 本类只在托盘 UI 线程上被调用，内部状态不加锁。
+
+#### 验证证据（实际跑过的命令与输出）
+- `dotnet test src\launcher\tests\Tray.Tests.csproj` → **37 通过 / 0 失败**
+  （本次 L4 复跑实测；L1 落地时为 32 + 5）
+- 5 条断言：首次点击立即开 / 双击只开一次 / 窗口内第二次不重开 /
+  窗口外第二次重开 / 窗口从上一次打开滑起
+
+### L2 记录（接线：左键开网页，菜单只归右键）
+
+状态：完成
+提交：`cf4b682` feat(tray): open the web UI on a left click, menu stays right-click only
+
+#### 与主表一致的部分
+- `ContextMenuBuilder.OpenWebFromTray()`（`public`，左键入口）与菜单第一项
+  `OnOpenWeb` 共用 `private DoOpenWeb()` 这**唯一实现**：一致
+  （`ContextMenuBuilder.cs` 第 681–706 行：`DoOpenWeb()` = 关菜单 + `Report(_daemon.OpenWeb())`）
+- `NotifyIconHost` 以 `new TrayClickArbiter(SystemInformation.DoubleClickTime)` 构造
+  （第 21–22 行），去抖窗口跟随系统双击间隔（默认 500 ms）：一致
+- 左键路径：`MouseUp`（左键）→ `OnLeftMouseUp()` → `OpenWeb` 时
+  `_menu.OpenWebFromTray()`；右键路径不变，仍走 `ShowAtCursor()`：一致
+
+#### 与主表不一致的部分（必须逐条列出）
+- 无。`NotifyIcon.DoubleClick` 订阅已随本任务删除（`OnTrayDoubleClick` 整个方法移除），
+  「双击不再弹菜单」就是靠不订阅 DoubleClick + 时间去抖两件事共同成立的。
+
+#### 主表未覆盖但下游可能需要知道的
+- 菜单弹出是**手绘路径**（`MouseUp` 里手动 `ContextMenuBuilder.ShowAtCursor()`，
+  不挂 `NotifyIcon.ContextMenuStrip`）——左键与右键在同一个 `MouseUp` 处理器里分派。
+- `OpenWebFromTray()` 会先 `CloseMenu()` 再开网页，所以即使菜单开着，
+  左键也会把它收掉。
+
+#### 验证证据（实际跑过的命令与输出）
+- 手工验收（L2 Step 5，0.4.0 dev 托盘；L3 后用 0.4.1 dev 托盘复验同三项）：
+  本地 HTTP 探针（端口 3099）+ `tray_menu.log` 时间戳——
+  左键单击 → 探针收到 `GET /`，出现标题「DSH tray probe」的 Edge 窗口；
+  左键双击 → **恰好一次** `GET /` 且 `tray_menu.log` 无新增行（没弹菜单）；
+  右键 → `tray_menu.log` 新增一行（菜单照常）；
+  不重启托盘把 `openMode` 从 `browser` 切到 `app` → 下一次左键走网页应用分支。
+- `dotnet test src\launcher\tests\Tray.Tests.csproj` → 37 / 0
+- `git grep -n "DoubleClick" src/launcher/Tray/` → 仅剩注释里说明「为什么不听
+  DoubleClick 事件」，无任何订阅
+
+### L3 记录（版本 0.4.1 + 全链重建）
+
+状态：完成
+提交：`7cb0e0f` chore(release): version 0.4.1
+
+#### 与主表一致的部分
+- `build\version.json` 的 `version` = `0.4.1`，由 `Bump-Version.ps1 -Version 0.4.1 -Build`
+  改写：一致
+- 四条构建链跑完并回读四个产物的 FileVersion：一致——实测
+  托盘 `0.4.1.0` / 守护 `0.4.1` / 配置窗口 `0.4.1.0` / `Install.exe` `0.4.1`（L4 复验）
+- `build\installer\DshLauncher.iss` 重新生成并提交，`AppVersion "0.4.1"`：一致
+
+#### 与主表不一致的部分（必须逐条列出）
+- 无签名级不一致。两处**文档漂移**（L3 无权改文档，移交 L4 修复，本节记录）：
+  根 `README.md` 组件版本表仍写 0.4.0.0 / 0.4.0 / 0.4.0.0；根 `README.md` 与
+  `AGENTS.md` 的托盘套件数仍写 32。两处均已在 L4 修正。
+
+#### 主表未覆盖但下游可能需要知道的
+- `-CheckIss`（仓库 `.iss` 与生成器逐字节一致）在 L3 通过；L4 未重跑
+  （本任务不改任何构建输入，`.iss` 无需再生成）。
+
+#### 验证证据（实际跑过的命令与输出）
+- L3 时：四条构建链逐条 OK；`Build-Release.ps1 -CheckIss` → `ISS OK`；
+  四套测试 PS 884 / 托盘 37 / ConfigHost 48 / node 16 全部 0 失败；
+  0.4.1 dev 托盘复验左键单击/双击/右键（同 L2 的探针方法）。
+- L4 复验（本次）：`Select-String build\installer\DshLauncher.iss -Pattern 'AppVersion'`
+  → `#define AppVersion "0.4.1"`；四个产物 FileVersion 如上表，全部 0.4.1 系；
+  `build\version.json` → `0.4.1`。
+
+### L4 记录（文档与主表记录，本节）
+
+状态：完成
+提交：docs: record the tray left-click behaviour（本记录随该提交入库，哈希以 `git log` 为准——与 T2 记录同一约定）
+
+#### 与主表一致的部分
+- §1.0 基线表托盘行 32 → **37**，并注明新增的 5 条点击去抖：一致
+- `src\launcher\README.md`：功能节加左键说明段（菜单表之前）；
+  文件职责表新增 `Tray\TrayClickArbiter.cs` 与 `tests\TrayClickArbiterTests.cs` 两行；
+  `tests\Tray.Tests.csproj` 行改为「16 路径 + 8 TrayConfig + 5 ShortcutSelfHeal +
+  3 组件存在性 + 5 点击去抖 = **37 条**」；「已验证」补左键实测记录：一致
+- 根 `README.md`「打开方式」节表格后加左键单击段：一致
+- 本节（§7）按 §2 模板追加，未改写既有章节：一致
+
+#### 与主表不一致的部分（必须逐条列出）
+- **主表（§1.0）PS 行此前写 841**，实测为 **884**（C 系任务只改了
+  AGENTS.md 的基线行，主表漏更）。已顺手改正并逐文件对齐本次实测输出：
+  DaemonPaths 54→59、ExitSignal 17（原行缺失）、InnoScript 33→36、
+  UninstallGraceful 18（原行缺失）。**这不是数字抄错，是主表基线行长期未随任务更新**。
+- §1.3 的「`version` 当前 = `0.4.0`」与 §1.4b 示例仍写 0.4.0：示例为快照示意，
+  **版本唯一真相在 `build\version.json`（现为 0.4.1）**；本任务不改这两处
+  （它们描述的是结构，不是当前值），在此记录以免下游误读。
+- `AGENTS.md` 基线行「托盘 32 → 37」：属评审发现 #2 的两处之一，
+  随本提交一并修正（见下）。
+
+#### 主表未覆盖但下游可能需要知道的
+- 无（新增公开面只有 §7 签名块列出的三个成员，主表已覆盖）。
+
+#### 验证证据（实际跑过的命令与输出）
+- 四套测试本次全部实测复跑：PS `Run-Tests.ps1` → **884 / 0**（退出码 0）；
+  `dotnet test src\launcher\tests\Tray.Tests.csproj` → **37 / 0**；
+  `dotnet test src\confighost\tests\ConfigHost.Tests.csproj` → **48 / 0**；
+  `node --test src\tools\test-page-logic.mjs` → **16 / 0**。
+- `build\version.json` → `0.4.1`；四个产物 FileVersion：托盘 `0.4.1.0` /
+  守护 `0.4.1` / 配置窗口 `0.4.1.0` / `Install.exe` `0.4.1`。
+- 手工验收证据沿用 L2/L3 的探针实测（见 L2 记录），L4 未重复点击验收。

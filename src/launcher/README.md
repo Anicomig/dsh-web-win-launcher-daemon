@@ -18,6 +18,10 @@
 
 `DshLauncher.exe` 在通知区显示图标，右键弹出**暗色 + 圆角**菜单。
 
+**左键单击图标 = 打开网页 / 网页应用**，与右键菜单第一项完全一样，
+跟随 `openMode` 设置（默认浏览器 / Edge 网页应用）。**单击立即生效**。
+双击不会开第二次网页，也**不再弹菜单**——菜单只由右键唤出。
+
 菜单是**状态驱动**的：两个条目的标签随 daemon 运行状态变化，但功能不变。
 
 | 菜单项 | 行为 |
@@ -146,6 +150,7 @@ dev 树是完整的安装根（`dist\dev-install\`），所以它会自己找到
 | `Tray\NotifyIconHost.cs` | `NotifyIcon` 实例与生命周期（可见性、Dispose）、事件路由 | 具体菜单项 |
 | `Tray\ExitSignal.cs` | 监听命名事件 `Local\DshLauncher.Tray.Exit.<hash>`，收到后**回 UI 线程**退出消息循环 | 谁发信号 |
 | `Tray\ContextMenuBuilder.cs` | `ContextMenuStrip`、全部菜单项、每次打开时的动态刷新与标签切换 | 图标、配置解析、具体动作 |
+| `Tray\TrayClickArbiter.cs` | 托盘左键点击的**时间去抖**判定（双击的第二次点击不重复开网页）。纯逻辑、时钟可注入 | 真正的动作、UI |
 | `Tray\DarkMenuRenderer.cs` | 暗色主题（`ToolStripProfessionalRenderer` + 暗色 `ProfessionalColorTable`） | 菜单结构 |
 | `Tray\TrayConfig.cs` | 经共享 `PathResolver` 解析全部路径；读写 `DshLauncher.json`（含 `openMode`/`edgeAppId`）、解析 `DshLauncherDaemon_Config.ps1` 的端口 | UI |
 | `Tray\DaemonController.cs` | daemon 启停与状态（**停 = 先发退出信号，5 秒不响应才 Kill**）、dsh web 的启/停/重启（按 `webPort` 收窄，见下文）、开网页（按 `openMode` 二选一）、打开 log | UI、配置解析 |
@@ -159,7 +164,8 @@ dev 树是完整的安装根（`dist\dev-install\`），所以它会自己找到
 | `Properties\Resources.resx` | 资源清单（IDE 用；csc 构建不依赖它） | 运行时逻辑 |
 | `..\shared\PathResolver.cs` | 与配置窗口共用的路径规则实现（命名空间 `LauncherPaths`） | 托盘逻辑 |
 | `build.cmd` | 一键编译 + 修复完整性标签 + 暂存 VBS | — |
-| `tests\Tray.Tests.csproj` | xUnit：16 路径 + 8 TrayConfig + 5 ShortcutSelfHeal + 3 组件存在性 = 32 条 | — |
+| `tests\TrayClickArbiterTests.cs` | xUnit：仲裁器的 5 条行为断言 | — |
+| `tests\Tray.Tests.csproj` | xUnit：16 路径 + 8 TrayConfig + 5 ShortcutSelfHeal + 3 组件存在性 + 5 点击去抖 = **37 条** | — |
 
 ## 三个必须知道的实现约束
 
@@ -242,7 +248,16 @@ $p = "src\launcher\Tray\ContextMenuBuilder.cs"
 - 「仅退出 Launcher」只退托盘、不影响 daemon 与 dsh web
 - 守护进程重启**不牵连** dsh web：实测重启后 3080 上的 node PID 全程未变
 - 「重启 / 关闭 dsh web」只命中配置端口上的实例（见下一节）
-- `dotnet test src\launcher\tests\Tray.Tests.csproj` → 32 条通过
+- `dotnet test src\launcher\tests\Tray.Tests.csproj` → 37 条通过（16 路径 + 8 TrayConfig +
+  5 ShortcutSelfHeal + 3 组件存在性 + 5 点击去抖），0 失败
+- **左键点击**（0.4.1 dev 托盘实测，配合端口 3099 上的本地 HTTP 探针与
+  `tray_menu.log` 时间戳）：
+  - 左键**单击** → 探针收到 `GET /`，浏览器打开，出现标题为「DSH tray probe」的 Edge 窗口
+  - 左键**双击** → 探针只收到**一次** `GET /`，且 `tray_menu.log` **没有新增行**（没有弹菜单）
+  - **右键** → `tray_menu.log` 新增一行（菜单照常弹出）
+  - 把 `openMode` 从 `browser` 切到 `app`（**不重启托盘**）→ 下一次左键走的是网页应用分支
+  - 去抖窗口取 `SystemInformation.DoubleClickTime`（系统双击间隔，默认 500 ms），
+    由 `NotifyIconHost` 以 `new TrayClickArbiter(SystemInformation.DoubleClickTime)` 构造
 
 ## 早期占位实现的历史
 

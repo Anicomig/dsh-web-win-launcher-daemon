@@ -419,7 +419,7 @@ node --test src\tools\test-page-logic.mjs                # 16 条
 
 ## 版本
 
-当前版本：**v0.4.0**，唯一来源是 `build\version.json` 的 `version`。
+当前版本：**v0.4.1**，唯一来源是 `build\version.json` 的 `version`。
 改版本号用 `build\Bump-Version.ps1`（见上文「改版本号」）。
 
 | 组件 | 版本 | 在哪看 |

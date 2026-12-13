@@ -10,7 +10,7 @@
 Windows 上的「DSH Web Launcher」：一个托盘程序 + 一个守护进程 + 一个配置窗口，
 用来在本地跑 `dsh web`（一个 node 服务）。带一个 Inno Setup 打包的安装器。
 
-**当前版本**：0.4.0（唯一来源是 `build/version.json` 的 `version`）
+**当前版本**：0.4.1（唯一来源是 `build/version.json` 的 `version`）
 
 ---
 

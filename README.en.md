@@ -473,15 +473,15 @@ node --test src\tools\test-page-logic.mjs                # 16
 
 ## Version
 
-Current release: **v0.4.0**, from `build\version.json`'s `version` — the single
+Current release: **v0.4.1**, from `build\version.json`'s `version` — the single
 source of truth. Use `build\Bump-Version.ps1` to change it (see
 "Bumping the version" above).
 
 | Component | Version | Where to look |
 |---|---|---|
-| Tray `DshLauncher.exe` | 0.4.0.0 | File properties → Details |
-| Daemon `DshLauncherDaemon.exe` | 0.4.0 | File properties, or the `Version:` line in its startup log |
-| Config host `DshConfigHost.exe` | 0.4.0.0 | File properties → Details |
+| Tray `DshLauncher.exe` | 0.4.1.0 | File properties → Details |
+| Daemon `DshLauncherDaemon.exe` | 0.4.1 | File properties, or the `Version:` line in its startup log |
+| Config host `DshConfigHost.exe` | 0.4.1.0 | File properties → Details |
 | Plugin `dsh-get-token-url` | 0.2.0 | Plugin details page, or `package.json` |
 
 The first three share **one product version**: they are installed, upgraded and

@@ -250,9 +250,58 @@ tools\            第三方工具链（gitignored，注意 .gitignore 里锚定�
 4. 改了 `components.json` / `version.json` / `installer\*.iss` 片段 → `-EmitIssOnly` 并提交生成的 `.iss`
 5. 改完 `.ps1` → 检查 BOM
 6. 在 `docs\superpowers\plans\interfaces.md` §2 补一条记录（签名、实测值、踩到的坑）
+7. **推送远程 / 发布包之前 → 先判定 README 要不要一起改**（见下节）
 
 **不要在没跑测试的情况下说"已完成"。** 这个仓库的历史里有好几次"841 全绿"
 其实是被一个游离进程掩盖的假绿。
+
+---
+
+## 推远程 / 发包前：README 检查
+
+**规则：每次 `git push` 到远程、或 `npm publish` 发布包之前，必须先判定
+README 是否需要同步更新，并把这个判定写进提交说明或 PR 描述里。**
+
+判定不是「要不要改」而是「**需不需要改**」——结论可以是「不需要」，但必须想过。
+
+### 什么时候必须改
+
+| 改动 | README 要同步的地方 |
+|---|---|
+| 安装方式 / 包地址变了 | 安装章节的**首选**装法（npm 优先还是 GitHub 源）、命令行写法、GUI 输入框内容 |
+| 版本号变了 | 版本表格里的那一行 |
+| 依赖的宿主版本变了 | 「需要什么版本的 DSH」这类前置条件段落 |
+| 测试数量变了 | README 里写的测试通过数 |
+| 路由 / 协议 / 配置文件名变了 | 排障表里对应的状态码含义、路径与文件名 |
+| 行为或默认值变了 | 「已知限制」「注意事项」段落 |
+| 插件页面显示名 / 图标变了 | 插件列表里的显示名说明 |
+
+### 判定要覆盖到哪些文件
+
+**主仓库**：`README.md`、`README.en.md`、`plugins\README.md`、`src\launcher\README.md`。
+
+**插件 submodule**（`plugins/dsh-get-token-url\`）：它有**自己的** `README.md`、
+`docs\how-it-works.md`、`docs\troubleshooting.md`、`docs\security.md`、
+`docs\packaging.md`。改插件的代码或 `package.json` 时，这些同样要过一遍。
+
+> 插件的 README 与主仓库的 README 是**两份**。只改主仓库那份，插件独立仓库
+> 的读者（`npm` 上看到的、GitHub 上打开的）拿到的仍是旧说明。
+
+### 发布包时的额外一条
+
+`npm publish` 出去的 README 是**包页面上的说明**，不是仓库里的附件。所以：
+
+- 发布前确认 `package.json` 的 `files` 里有 `README.md`（本插件有）；
+- 改了 README 就要**重新发版**才能让包页面上体现出来——只提交不改版本号，
+  npm 上的包页面不会变；
+- 如果改的只是 README 且不涉及运行时，可以选择**不重发**（npm 上旧包的
+  `README.md` 仍是发布时的快照），但要在 PR 里说明这个取舍。
+
+### 一句话检查法
+
+推之前问自己：**「这次改动会让一个第一次看到这个项目的人做错事吗？」**
+如果会——他按 README 装不上、装完不工作、或者拿到过时的版本号——那 README
+必须跟着改。
 
 ---
 

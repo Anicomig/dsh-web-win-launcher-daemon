@@ -210,31 +210,40 @@ Where the token comes from is the next section.
 disk and never exported**, and it rotates on every restart. The tray learns the
 current value from the plugin
 [**dsh-get-token-url**](https://github.com/Anicomig/dsh-get-token-url), which runs
-*inside* the DSH process and mints a fresh URL on demand via
-`ctx.connection.authenticatedUrl()`.
+*inside* the DSH process and asks the host for a fresh URL on demand
+through the `webserver/entry-url` event.
 
 | Item | Value |
 |---|---|
 | Plugin list title | **Get Token URL** |
 | Standalone repository | <https://github.com/Anicomig/dsh-get-token-url> |
+| npm package | [`dsh-get-token-url`](https://www.npmjs.com/package/dsh-get-token-url) |
 | Route | `GET /local-bridge/auth` (loopback only, needs the per-boot shared secret) |
 | Required? | **Recommended.** Without it the tray falls back to reading the captured log, which can yield an expired token |
+| DSH version | **0.3.0+** (`engines.dsh: ">=0.3.0-rc.1"`) |
 
 ### Installing
 
-**Easiest: copy the line below into Plugins → Add plugin and press enter.**
+**Install from npm** — it is the published, packed artifact and does not
+depend on the Git repository being reachable:
+
+```bash
+dsh plugin --profile web add dsh-get-token-url
+```
+
+Or paste this into Plugins → Add plugin:
 
 ```
-github:Anicomig/dsh-get-token-url
+dsh-get-token-url
 ```
 
-Then **restart the DSH process fully** (not a config reload).
-
-The command-line equivalent:
+To install an **unpublished development build** instead, use the GitHub source:
 
 ```bash
 dsh plugin --profile web add github:Anicomig/dsh-get-token-url
 ```
+
+Then **restart the DSH process fully** (not a config reload).
 
 > No `#path:` suffix is needed: the plugin is a standalone repository whose root
 > *is* the package. (It used to live in a subdirectory of this repository, which
@@ -251,7 +260,7 @@ dsh plugin --profile web add "<install root>/plugins/dsh-get-token-url"
 
 Or in the GUI: **Plugins → Add plugin → pick a local directory**.
 (If you did not tick that component there is no `plugins\` in the install root —
-use the one-line github spec above instead.)
+use the npm package name above instead.)
 
 ### Installing and building from source
 
@@ -261,7 +270,7 @@ The plugin has its own repository. To modify it or install offline:
 git clone https://github.com/Anicomig/dsh-get-token-url.git
 cd dsh-get-token-url
 pnpm install        # only for the tests; the plugin has no runtime dependencies
-pnpm test           # 30 pass / 2 POSIX permission assertions skipped on Windows
+pnpm test           # 36 pass / 2 POSIX permission assertions skipped on Windows
 dsh plugin --profile web add "D:/path/to/dsh-get-token-url"
 ```
 
@@ -482,7 +491,7 @@ source of truth. Use `build\Bump-Version.ps1` to change it (see
 | Tray `DshLauncher.exe` | 0.4.1.0 | File properties → Details |
 | Daemon `DshLauncherDaemon.exe` | 0.4.1 | File properties, or the `Version:` line in its startup log |
 | Config host `DshConfigHost.exe` | 0.4.1.0 | File properties → Details |
-| Plugin `dsh-get-token-url` | 0.2.0 | Plugin details page, or `package.json` |
+| Plugin `dsh-get-token-url` | 0.3.0 | Plugin details page, or `package.json` |
 
 The first three share **one product version**: they are installed, upgraded and
 uninstalled together and share one config file, so there is no scenario where

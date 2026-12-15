@@ -2,9 +2,9 @@
 
 本目录存放 DshLauncher 依赖的 DSH 插件。它们随项目一起分发，**用户不必另外去找包**。
 
-| 目录 | 作用 | 必需性 |
-|---|---|---|
-| `dsh-get-token-url/` | 让托盘直接取得当前 DSH Web 的带 token 地址 | 推荐（缺失时托盘回退到读日志） |
+| 目录 | 作用 | 必需性 | npm 包 |
+|---|---|---|---|
+| `dsh-get-token-url/` | 让托盘直接取得当前 DSH Web 的带 token 地址 | 推荐（缺失时托盘回退到读日志） | [`dsh-get-token-url`](https://www.npmjs.com/package/dsh-get-token-url) |
 
 插件是安装器里的**可选组件**（`build\components.json` 里 `defaultSelected: false`）：
 只有选「完整安装」或自定义勾选时才会被装到 `<安装根>\plugins\dsh-get-token-url\`。
@@ -70,7 +70,26 @@ github:Anicomig/dsh-get-token-url
 
 ## 安装
 
-### 从独立仓库装（推荐）
+### 从 npm 装（推荐）
+
+```bash
+dsh plugin --profile web add dsh-get-token-url
+```
+
+GUI：**插件 → 添加插件**，粘贴
+
+```
+dsh-get-token-url
+```
+
+装完**完整重启 DSH 进程**（不是重载配置）。
+
+> npm 装的是真正打包过的产物，`files` 白名单已经生效，不会带进
+> `test/`、`node_modules/` 之类的东西；也不依赖 Git 仓库可达。
+
+### 从独立仓库装（开发版）
+
+想装**未发布**的开发版时用 GitHub 源：
 
 ```bash
 dsh plugin --profile web add github:Anicomig/dsh-get-token-url
@@ -100,7 +119,7 @@ GUI：**插件 → 添加插件 → 选择本地目录**。
 dsh plugin --profile web add "<安装根>/plugins/dsh-get-token-url"
 ```
 
-没勾那个组件时安装根里没有 `plugins\`，用上面的一行 github 地址即可。
+没勾那个组件时安装根里没有 `plugins\`，用上面的 npm 包名即可。
 
 ---
 

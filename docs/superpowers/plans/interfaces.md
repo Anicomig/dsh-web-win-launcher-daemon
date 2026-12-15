@@ -1,4 +1,4 @@
-﻿# 接口对齐表（主表）
+# 接口对齐表（主表）
 
 > **本文件是跨任务接口的唯一权威。**
 > 分支：`refactor/layout`　worktree：`.agents/worktrees/refactor-layout`
@@ -2934,3 +2934,74 @@ foreach (string path in Directory.GetFiles(logDirectory, "web_*.log"))
 - `build\version.json` → `0.4.1`；四个产物 FileVersion：托盘 `0.4.1.0` /
   守护 `0.4.1` / 配置窗口 `0.4.1.0` / `Install.exe` `0.4.1`。
 - 手工验收证据沿用 L2/L3 的探针实测（见 L2 记录），L4 未重复点击验收。
+
+### P1 记录（插件 dsh-get-token-url 适配 DSH 0.3.0）
+
+状态：完成
+提交：插件仓库 `d3221ce`（submodule `plugins/dsh-get-token-url`，分支
+`feat/dsh-0.3.0-route-admission`）；本记录随主仓库提交入库，哈希以 `git log` 为准
+
+#### 背景
+DSH 0.3.0 引入两处破坏性变更，使 `dsh-get-token-url` 的桥接路由**恒返回 401**，
+且插件自己的 handler 从未执行：
+
+1. `dsh-host-webserver` 新增路由级准入策略。`authPolicy()` 在路由未声明 `auth`
+   时默认 `"required"`（`dsh-host-webserver/src/index.ts:780`），宿主在 handler
+   之前索要会话凭据——而这条路由服务的正是没有凭据的本机调用方。
+2. `ctx.connection.authenticatedUrl()` 被删除（0.2.2-rc.5 的
+   `dsh-client-connection` 尚有该方法，0.3.0 的 rc.1/rc.2 已无）。启动 token 改由
+   `@deepseek-ai/dsh-host-authentication-token` 持有，通过 `webserver/entry-url`
+   事件发布。
+
+#### 改动（全部在插件仓库）
+- 路由注册加 `auth: "anonymous"`。官方同款写法：`dsh-host-authentication-token`
+  的 `/connect`、`dsh-client-remote-connection` 的 `/pairing/client.js`。
+  **这不是绕过**：Connection 对 `anonymous` 策略同样先跑来源检查
+  （`dsh-client-connection/src/rpc-host.ts:87-95`），非回环 `Host`、跨站
+  `Origin`、`sec-fetch-site: cross-site` 一律 403。
+- 新增 `mintUrl(ctx, base)`：按需 `ctx.emit(ctx.webServer, "webserver/entry-url",
+  base, entries)` 并从 entries 里挑出**与调用方同 origin、同 pathname、且恰好带一个
+  `token` 参数**的条目。与官方 `dsh-client-remote-connection` 取 token 的方式一致。
+  `ctx.emit` 会聚合抛错，故用 try/catch 包裹，贡献者出错不会拖垮整条桥接。
+- `inject` 从 `["connection","webServer"]` 收窄为 `["webServer"]`。
+- `engines.dsh` 从 `>=0.1.5-rc.1` 收窄到 `>=0.3.0-rc.1`——`auth` 字段在
+  DSH 0.2.2 上被忽略，放行那个版本会让路由失去准入保护。
+  该范围对 rc.1/rc.2/0.3.0 全为真（DSH 内部用
+  `semver.satisfies(..., {includePrerelease:true})`，`dsh-app-boot/lib/index.js:7988`），
+  不会误伤预发布版。
+
+#### 与主表一致的部分
+- 桥接路由路径 `/local-bridge/auth`、密钥文件名 `local-bridge.secret`、
+  响应体形状 `{ok, url, origin, secretPath}`：**一字未改**。托盘
+  `src\launcher\Tray\BridgeClient.cs` 硬编码了这些值，属两者的既有线上协议，
+  本次保持不变。
+
+#### 主表未覆盖但下游可能需要知道的
+- DSH 0.3.0 的路由准入是**每条路由**的属性，默认 `required`。任何自建
+  `ctx.webServer.register()` 且期望未认证调用方可达的插件，都必须显式声明
+  `auth: "anonymous"`，否则 401 且 handler 不执行。
+- DSH 0.3.0 的启动 token 已从 `ctx.connection` 迁到
+  `@deepseek-ai/dsh-host-authentication-token`，公开出口是 `webserver/entry-url`
+  事件（**按需 re-emit 即得**，不必等启动时那一次）。这取代了被删的
+  `ctx.connection.authenticatedUrl()`。
+- 宿主与插件的 403 有别：宿主来源检查返回**纯文本** `forbidden`，插件自己的检查
+  返回 **JSON** `{"ok":false,"error":"loopback-only"|"bad-secret"}`。排障时据此区分
+  是哪一层拦下的。
+
+#### 验证证据（实际跑过的命令与输出）
+- `node --test`（插件仓库）→ **37 项：35 通过 / 2 跳过（POSIX 权限位）/ 0 失败**
+  （改造前 30 项）。
+- 三轮变异测试确认新断言有牙齿：删掉 `auth: "anonymous"` → **1 红**；回退到
+  `ctx.connection.authenticatedUrl(base)` → **9 红**；放宽 token/origin 校验 →
+  **2 红**。
+- 真实实例（0.3.0-rc.1，web profile，端口 3080）：
+  - `GET /local-bridge/auth` 带正确 secret → **200**，
+    `{"ok":true,"url":"http://127.0.0.1:3080/?token=…"}`
+  - 该 token URL 访问根路径 → **303**（凭据有效；裸 URL → **401**）
+  - 错密钥 / 缺密钥 → **403** `{"ok":false,"error":"bad-secret"}`
+  - 非回环 `Host`、跨站 `Origin`、`sec-fetch-site: cross-site` → **403** `forbidden`
+    （宿主来源检查先于插件 handler）
+  - `?secret=` 回退形式可用；连续两次铸造得到**同一** token（进程级稳定）
+  - 按托盘 `BridgeClient.ReadUrl` 的三项校验复算（`ok:true` / 含 `token=` /
+    以 `http` 开头）→ 全部通过
+

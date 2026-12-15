@@ -195,6 +195,7 @@ token 从哪来？见下一节。
 | 独立仓库 | <https://github.com/Anicomig/dsh-get-token-url> |
 | npm 包 | [`dsh-get-token-url`](https://www.npmjs.com/package/dsh-get-token-url) |
 | 路由 | `GET /local-bridge/auth`（仅 loopback，需回传每次启动的共享密钥） |
+| 现成客户端 | [`clients/`](https://github.com/Anicomig/dsh-get-token-url/tree/main/clients) —— sh / Python / Node / PowerShell / C# 五份，给别的程序取 token 或 cookie |
 | 装不装 | **推荐装**。不装也能用，托盘会回退到读捕获日志（可能拿到过期 token） |
 | 需要 DSH | **0.3.0+**（`engines.dsh: ">=0.3.0-rc.1"`） |
 
@@ -439,7 +440,7 @@ node --test src\tools\test-page-logic.mjs                # 16 条
 | 托盘 `DshLauncher.exe` | 0.4.1.0 | 文件属性 → 详细信息 |
 | 守护进程 `DshLauncherDaemon.exe` | 0.4.1 | 文件属性，或启动日志第二行 `Version:` |
 | 配置窗口 `DshConfigHost.exe` | 0.4.1.0 | 文件属性 → 详细信息 |
-| 插件 `dsh-get-token-url` | 0.3.0 | 插件页详情，或 `package.json` |
+| 插件 `dsh-get-token-url` | 0.3.1 | 插件页详情，或 `package.json` |
 
 前三个是**同一个产品版本**——它们一起安装、一起卸载、共享同一份配置文件，
 不存在「只升级其中一个」的场景，所以不分开编版本号。插件是独立仓库

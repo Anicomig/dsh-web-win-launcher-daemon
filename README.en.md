@@ -219,6 +219,7 @@ through the `webserver/entry-url` event.
 | Standalone repository | <https://github.com/Anicomig/dsh-get-token-url> |
 | npm package | [`dsh-get-token-url`](https://www.npmjs.com/package/dsh-get-token-url) |
 | Route | `GET /local-bridge/auth` (loopback only, needs the per-boot shared secret) |
+| Ready-made clients | [`clients/`](https://github.com/Anicomig/dsh-get-token-url/tree/main/clients) — sh / Python / Node / PowerShell / C#, for other programs that need the token or the cookie |
 | Required? | **Recommended.** Without it the tray falls back to reading the captured log, which can yield an expired token |
 | DSH version | **0.3.0+** (`engines.dsh: ">=0.3.0-rc.1"`) |
 
@@ -491,7 +492,7 @@ source of truth. Use `build\Bump-Version.ps1` to change it (see
 | Tray `DshLauncher.exe` | 0.4.1.0 | File properties → Details |
 | Daemon `DshLauncherDaemon.exe` | 0.4.1 | File properties, or the `Version:` line in its startup log |
 | Config host `DshConfigHost.exe` | 0.4.1.0 | File properties → Details |
-| Plugin `dsh-get-token-url` | 0.3.0 | Plugin details page, or `package.json` |
+| Plugin `dsh-get-token-url` | 0.3.1 | Plugin details page, or `package.json` |
 
 The first three share **one product version**: they are installed, upgraded and
 uninstalled together and share one config file, so there is no scenario where

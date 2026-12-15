@@ -187,30 +187,38 @@ token 从哪来？见下一节。
 `dsh web` 的 token 由进程内 `randomBytes` 生成，**不落盘、不进环境变量**，重启就换。
 要让托盘知道「现在这个 token 是什么」，靠的是插件
 [**dsh-get-token-url**](https://github.com/Anicomig/dsh-get-token-url) —— 它跑在 DSH 进程
-内部，用 `ctx.connection.authenticatedUrl()` **现场铸造**一个永远新鲜的地址。
+内部，按需向宿主的 `webserver/entry-url` 事件**现场取**一个永远新鲜的地址。
 
 | 项 | 说明 |
 |---|---|
 | 插件页名称 | **Get Token URL** |
 | 独立仓库 | <https://github.com/Anicomig/dsh-get-token-url> |
+| npm 包 | [`dsh-get-token-url`](https://www.npmjs.com/package/dsh-get-token-url) |
 | 路由 | `GET /local-bridge/auth`（仅 loopback，需回传每次启动的共享密钥） |
 | 装不装 | **推荐装**。不装也能用，托盘会回退到读捕获日志（可能拿到过期 token） |
+| 需要 DSH | **0.3.0+**（`engines.dsh: ">=0.3.0-rc.1"`） |
 
 ### 安装
 
-**最简单：复制下面这一行，粘到 插件 → 添加插件 的输入框，回车。**
+**推荐从 npm 装** —— 拿的是经过发布的打包产物，不依赖 Git 仓库可达：
+
+```bash
+dsh plugin --profile web add dsh-get-token-url
+```
+
+或 **插件 → 添加插件**，输入：
 
 ```
-github:Anicomig/dsh-get-token-url
+dsh-get-token-url
 ```
 
-装完**完整重启 DSH 进程**（不是重载配置）。
-
-命令行等价写法：
+想装**未发布的开发版**时用 GitHub 源：
 
 ```bash
 dsh plugin --profile web add github:Anicomig/dsh-get-token-url
 ```
+
+装完**完整重启 DSH 进程**（不是重载配置）。
 
 > 这行地址**不需要** `#path:` 之类的后缀。插件是独立仓库，仓库根就是插件包本身。
 > （插件原先作为子目录放在本仓库里时需要 `#path:`，但那个形式有个隐患：pnpm 写
@@ -225,7 +233,7 @@ dsh plugin --profile web add "<安装根>/plugins/dsh-get-token-url"
 ```
 
 或 GUI：**插件 → 添加插件 → 选择本地目录**。
-（没勾那个组件时安装根里没有 `plugins\`，用上面的一行 github 地址即可。）
+（没勾那个组件时安装根里没有 `plugins\`，用上面的 npm 包名即可。）
 
 ### 从源码本地安装与构建
 
@@ -235,7 +243,7 @@ dsh plugin --profile web add "<安装根>/plugins/dsh-get-token-url"
 git clone https://github.com/Anicomig/dsh-get-token-url.git
 cd dsh-get-token-url
 pnpm install        # 只为跑测试；插件本身零运行时依赖
-pnpm test           # 30 通过 / 2 项 POSIX 权限断言在 Windows 上跳过
+pnpm test           # 36 通过 / 2 项 POSIX 权限断言在 Windows 上跳过
 dsh plugin --profile web add "D:/path/to/dsh-get-token-url"
 ```
 
@@ -431,7 +439,7 @@ node --test src\tools\test-page-logic.mjs                # 16 条
 | 托盘 `DshLauncher.exe` | 0.4.1.0 | 文件属性 → 详细信息 |
 | 守护进程 `DshLauncherDaemon.exe` | 0.4.1 | 文件属性，或启动日志第二行 `Version:` |
 | 配置窗口 `DshConfigHost.exe` | 0.4.1.0 | 文件属性 → 详细信息 |
-| 插件 `dsh-get-token-url` | 0.2.0 | 插件页详情，或 `package.json` |
+| 插件 `dsh-get-token-url` | 0.3.0 | 插件页详情，或 `package.json` |
 
 前三个是**同一个产品版本**——它们一起安装、一起卸载、共享同一份配置文件，
 不存在「只升级其中一个」的场景，所以不分开编版本号。插件是独立仓库
